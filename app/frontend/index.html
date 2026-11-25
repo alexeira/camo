@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Camo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d10;
+      --card: #141920;
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f3f6f9;
+      --muted: #9aa4b2;
+      --accent: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .app {
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+      padding: max(14px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom));
+      gap: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--muted);
+    }
+    .dot.live { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    label {
+      font-size: 12px;
+      color: var(--muted);
+      display: block;
+      margin-bottom: 4px;
+    }
+    input {
+      width: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0b0e13;
+      color: var(--text);
+      padding: 10px 12px;
+      font-size: 15px;
+    }
+    .btns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 11px 12px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: transparent;
+      grid-column: 1 / -1;
+    }
+    button:disabled { opacity: 0.45; }
+    .preview-box {
+      position: relative;
+      flex: 1;
+      min-height: 220px;
+      background: #000;
+      border-radius: 14px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      background: #000;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    .dim-overlay {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      z-index: 999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: rgba(255, 255, 255, 0.22);
+      font-size: 13px;
+      text-align: center;
+      padding: 24px;
+      user-select: none;
+    }
+    .dim-overlay[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="card">
+      <div class="row">
+        <div class="badge"><span class="dot" id="dot"></span><span id="status">Inactivo</span></div>
+        <span class="hint" id="stats">720p · 15–20 fps</span>
+      </div>
+      <div>
+        <label for="camName">Nombre de cámara</label>
+        <input id="camName" type="text" placeholder="comedor" autocomplete="off" spellcheck="false" />
+      </div>
+      <div>
+        <label for="serverUrl">URL del servidor (Tailscale preferido)</label>
+        <input id="serverUrl" type="url" placeholder="http://100.x.y.z:8080" autocomplete="off" spellcheck="false" />
+      </div>
+      <div class="btns">
+        <button type="button" class="primary" id="toggleBtn">Iniciar cámara</button>
+        <button type="button" id="testBtn">Probar conexión</button>
+        <button type="button" id="dimBtn" disabled>Atenuar pantalla</button>
+      </div>
+      <div class="hint" id="detail">Usa "Atenuar pantalla" en vez del botón de encendido (suspender el cel corta la cámara en Android).</div>
+    </section>
+
+    <section class="preview-box">
+      <video id="preview" autoplay playsinline muted></video>
+    </section>
+  </main>
+
+  <div class="dim-overlay" id="dimOverlay" hidden>
+    <div>Transmitiendo en segundo plano visual<br/>Toca dos veces para despertar la pantalla</div>
+  </div>
+
+  <script>
+    (() => {
+      const URL_KEY = "camo.serverUrl";
+      const CAM_KEY = "camo.cameraName";
+      const camInput = document.getElementById("camName");
+      const serverInput = document.getElementById("serverUrl");
+      const toggleBtn = document.getElementById("toggleBtn");
+      const testBtn = document.getElementById("testBtn");
+      const dimBtn = document.getElementById("dimBtn");
+      const preview = document.getElementById("preview");
+      const dot = document.getElementById("dot");
+      const statusEl = document.getElementById("status");
+      const statsEl = document.getElementById("stats");
+      const detailEl = document.getElementById("detail");
+      const dimOverlay = document.getElementById("dimOverlay");
+
+      camInput.value = localStorage.getItem(CAM_KEY) || "comedor";
+      serverInput.value = localStorage.getItem(URL_KEY) || "";
+
+      let stream = null;
+      let pc = null;
+      let running = false;
+      let dimmed = false;
+      let recovering = false;
+      let retryMs = 2000;
+      let retryTimer = null;
+      let watchdogTimer = null;
+      let lastBytesSent = -1;
+      let stalledChecks = 0;
+      let lastTap = 0;
+
+      function setState(kind, text, detail) {
+        dot.className = "dot" + (kind ? " " + kind : "");
+        statusEl.textContent = text;
+        if (detail !== undefined) detailEl.textContent = detail;
+      }
+
+      async function callGo(method, ...args) {
+        if (window.mygo && typeof window.mygo.call === "function") {
+          return window.mygo.call(method, ...args);
+        }
+        return null;
+      }
+
+      async function signalPublish(serverUrl, camName, sdp) {
+        if (window.mygo && typeof window.mygo.call === "function") {
+          return window.mygo.call("Signal.Publish", serverUrl, camName, sdp);
+        }
+        const base = serverUrl.replace(/\/+$/, "");
+        const res = await fetch(base + "/api/publish?cam=" + encodeURIComponent(camName), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "offer", sdp }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const ans = await res.json();
+        return ans.sdp;
+      }
+
+      async function signalHealth(serverUrl) {
+        if (window.mygo && typeof window.mygo.call === "function") {
+          return window.mygo.call("Signal.Health", serverUrl);
+        }
+        const base = serverUrl.replace(/\/+$/, "");
+        const res = await fetch(base + "/api/status");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.text();
+      }
+
+      function waitIceGathering(peer, timeoutMs = 2000) {
+        if (peer.iceGatheringState === "complete") return Promise.resolve();
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            peer.removeEventListener("icegatheringstatechange", onChange);
+            resolve();
+          }, timeoutMs);
+          function onChange() {
+            if (peer.iceGatheringState === "complete") {
+              clearTimeout(timer);
+              peer.removeEventListener("icegatheringstatechange", onChange);
+              resolve();
+            }
+          }
+          peer.addEventListener("icegatheringstatechange", onChange);
+        });
+      }
+
+      function preferLowPowerCodec(transceiver) {
+        if (typeof transceiver.setCodecPreferences !== "function" || typeof RTCRtpSender.getCapabilities !== "function") {
+          return;
+        }
+        const caps = RTCRtpSender.getCapabilities("video");
+        if (!caps || !caps.codecs) return;
+        const h264 = [];
+        const vp8 = [];
+        const rest = [];
+        for (const c of caps.codecs) {
+          const mime = (c.mimeType || "").toLowerCase();
+          if (mime === "video/h264") h264.push(c);
+          else if (mime === "video/vp8") vp8.push(c);
+          else rest.push(c);
+        }
+        transceiver.setCodecPreferences([...h264, ...vp8, ...rest]);
+      }
+
+      async function tuneSender(sender) {
+        if (!sender || typeof sender.getParameters !== "function") return;
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) {
+            params.encodings = [{}];
+          }
+          params.encodings[0].maxBitrate = 1200000;
+          params.encodings[0].maxFramerate = 20;
+          params.degradationPreference = "maintain-resolution";
+          await sender.setParameters(params);
+        } catch (_) {}
+      }
+
+      function releaseStream() {
+        if (stream) {
+          for (const t of stream.getTracks()) {
+            t.onended = null;
+            t.stop();
+          }
+          stream = null;
+        }
+        preview.srcObject = null;
+      }
+
+      async function acquireCamera() {
+        releaseStream();
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { ideal: "environment" },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 18, min: 15, max: 20 },
+          },
+        });
+        preview.srcObject = stream;
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          track.onended = () => {
+            if (running) recoverCamera("Cámara interrumpida por Android");
+          };
+          const s = track.getSettings ? track.getSettings() : {};
+          const w = s.width || 1280;
+          const h = s.height || 720;
+          const fps = s.frameRate ? Math.round(s.frameRate) : 18;
+          statsEl.textContent = `${w}x${h} · ${fps} fps`;
+        }
+        return track;
+      }
+
+      function closePeer() {
+        if (pc) {
+          pc.onconnectionstatechange = null;
+          try { pc.close(); } catch (_) {}
+          pc = null;
+        }
+        lastBytesSent = -1;
+        stalledChecks = 0;
+      }
+
+      function scheduleReconnect() {
+        if (!running || retryTimer) return;
+        const wait = retryMs;
+        retryMs = Math.min(retryMs * 2, 15000);
+        setState("warn", "Reconectando...", `Reintentando en ${Math.round(wait / 1000)} s`);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          connectWebRTC();
+        }, wait);
+      }
+
+      async function recoverCamera(reason) {
+        if (!running || recovering) return;
+        recovering = true;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        closePeer();
+        setState("warn", "Reconectando...", reason || "Reabriendo cámara y enlace WebRTC...");
+        try {
+          await acquireCamera();
+          await connectWebRTC();
+        } catch (err) {
+          if (running) {
+            setState("err", "Sin cámara", err && err.message ? err.message : String(err));
+            scheduleReconnect();
+          }
+        } finally {
+          recovering = false;
+        }
+      }
+
+      function startWatchdog() {
+        if (watchdogTimer) clearInterval(watchdogTimer);
+        watchdogTimer = setInterval(async () => {
+          if (!running || recovering || document.visibilityState !== "visible") return;
+          const track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+          if (!track || track.readyState !== "live") {
+            recoverCamera("Cámara detenida, reabriendo...");
+            return;
+          }
+          if (!pc || pc.connectionState !== "connected") return;
+          try {
+            const stats = await pc.getStats();
+            let bytes = -1;
+            let fps = null;
+            stats.forEach((report) => {
+              if (report.type === "outbound-rtp" && report.kind === "video") {
+                if (typeof report.bytesSent === "number") bytes = report.bytesSent;
+                if (typeof report.framesPerSecond === "number") fps = Math.round(report.framesPerSecond);
+              }
+            });
+            if (bytes >= 0) {
+              if (lastBytesSent >= 0 && bytes <= lastBytesSent) {
+                stalledChecks++;
+                if (stalledChecks >= 2) {
+                  recoverCamera("Sin flujo RTP saliente, reconectando...");
+                  return;
+                }
+              } else {
+                stalledChecks = 0;
+              }
+              lastBytesSent = bytes;
+            }
+            if (fps !== null) {
+              const s = track.getSettings ? track.getSettings() : {};
+              statsEl.textContent = `${s.width || 1280}x${s.height || 720} · ${fps} fps`;
+            }
+          } catch (_) {}
+        }, 5000);
+      }
+
+      async function connectWebRTC() {
+        if (!running) return;
+        closePeer();
+        const url = serverInput.value.trim();
+        const camName = camInput.value.trim() || "comedor";
+
+        let track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+        if (!track || track.readyState !== "live") {
+          setState("warn", "Reabriendo cámara...", "Recuperando captura trasera 720p...");
+          try {
+            track = await acquireCamera();
+          } catch (err) {
+            if (running) {
+              setState("err", "Sin cámara", err && err.message ? err.message : String(err));
+              scheduleReconnect();
+            }
+            return;
+          }
+        }
+
+        setState("warn", "Conectando...", `Negociando "${camName}" con ${url}`);
+
+        try {
+          const peer = new RTCPeerConnection({ iceServers: [] });
+          pc = peer;
+
+          const transceiver = peer.addTransceiver(track, {
+            direction: "sendonly",
+            streams: [stream],
+          });
+          preferLowPowerCodec(transceiver);
+          await tuneSender(transceiver.sender);
+
+          peer.onconnectionstatechange = () => {
+            if (pc !== peer || !running) return;
+            const st = peer.connectionState;
+            if (st === "connected") {
+              retryMs = 2000;
+              setState("live", "Transmitiendo", `"${camName}" en vivo hacia ${url}`);
+            } else if (st === "disconnected" || st === "failed" || st === "closed") {
+              closePeer();
+              scheduleReconnect();
+            }
+          };
+
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+          await waitIceGathering(peer, 2000);
+
+          const answerSDP = await signalPublish(url, camName, peer.localDescription.sdp);
+          if (pc !== peer || !running) return;
+          await peer.setRemoteDescription({ type: "answer", sdp: answerSDP });
+        } catch (err) {
+          closePeer();
+          if (running) {
+            setState("err", "Sin enlace", err && err.message ? err.message : String(err));
+            scheduleReconnect();
+          }
+        }
+      }
+
+      async function setDimmed(on) {
+        dimmed = on;
+        dimOverlay.hidden = !on;
+        preview.style.display = on ? "none" : "block";
+        try {
+          await callGo("PowerControl.SetDimmed", on);
+        } catch (_) {}
+      }
+
+      async function start() {
+        const url = serverInput.value.trim();
+        const camName = camInput.value.trim() || "comedor";
+        camInput.value = camName;
+        if (!url) {
+          setState("err", "Falta URL", "Ingresa la IP Tailscale del servidor (ej. http://100.x.y.z:8080)");
+          return;
+        }
+        localStorage.setItem(URL_KEY, url);
+        localStorage.setItem(CAM_KEY, camName);
+
+        running = true;
+        retryMs = 2000;
+        toggleBtn.textContent = "Detener";
+        camInput.disabled = true;
+        serverInput.disabled = true;
+        setState("warn", "Abriendo cámara...", "Solicitando cámara trasera 720p...");
+
+        try {
+          await acquireCamera();
+          dimBtn.disabled = false;
+          await callGo("PowerControl.SetStreaming", true).catch(() => {});
+          startWatchdog();
+          await connectWebRTC();
+        } catch (err) {
+          await stop();
+          setState("err", "Error de cámara", err && err.message ? err.message : String(err));
+        }
+      }
+
+      async function stop() {
+        running = false;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        if (watchdogTimer) {
+          clearInterval(watchdogTimer);
+          watchdogTimer = null;
+        }
+        closePeer();
+        if (dimmed) await setDimmed(false);
+        releaseStream();
+        toggleBtn.textContent = "Iniciar cámara";
+        camInput.disabled = false;
+        serverInput.disabled = false;
+        dimBtn.disabled = true;
+        await callGo("PowerControl.SetStreaming", false).catch(() => {});
+        setState("", "Inactivo", "Transmisión detenida.");
+      }
+
+      toggleBtn.addEventListener("click", () => {
+        if (running) stop();
+        else start();
+      });
+
+      testBtn.addEventListener("click", async () => {
+        const url = serverInput.value.trim();
+        if (!url) {
+          setState("err", "Falta URL", "Ingresa la URL del servidor.");
+          return;
+        }
+        localStorage.setItem(URL_KEY, url);
+        setState("warn", "Probando...", "Consultando /api/status...");
+        try {
+          const body = await signalHealth(url);
+          setState("live", "Servidor OK", body);
+        } catch (err) {
+          setState("err", "Sin respuesta", err && err.message ? err.message : String(err));
+        }
+      });
+
+      dimBtn.addEventListener("click", () => {
+        if (running) setDimmed(true);
+      });
+
+      dimOverlay.addEventListener("click", () => {
+        const now = Date.now();
+        if (now - lastTap < 350) {
+          setDimmed(false);
+          lastTap = 0;
+        } else {
+          lastTap = now;
+        }
+      });
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible" || !running) return;
+        callGo("PowerControl.SetStreaming", true).catch(() => {});
+        if (dimmed) callGo("PowerControl.SetDimmed", true).catch(() => {});
+        const track = stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+        if (!track || track.readyState !== "live" || !pc || pc.connectionState !== "connected") {
+          recoverCamera("Reanudando tras suspensión...");
+        }
+      });
+
+      window.addEventListener("online", () => {
+        if (running && (!pc || pc.connectionState !== "connected")) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+          retryMs = 2000;
+          connectWebRTC();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

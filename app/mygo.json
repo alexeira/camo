@@ -1,0 +1,19 @@
+{
+  "name": "Camo",
+  "slug": "camo",
+  "identifier": "io.github.alexeira.camo",
+  "version": "0.1.0",
+  "frontendDist": "frontend",
+  "out": "dist",
+  "macos": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "Camo usa la cámara para transmitir video en vivo."
+    }
+  },
+  "android": {
+    "minSdk": 26,
+    "permissions": [
+      "CAMERA"
+    ]
+  }
+}

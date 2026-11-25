@@ -1,0 +1,9 @@
+{
+  "mobile": {
+    "id": "screen",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "ScreenPlugin"
+    }
+  }
+}
