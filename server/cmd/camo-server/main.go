@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"camo/server/internal/httpapi"
 	"camo/server/internal/ingest"
 	"camo/server/internal/relay"
+	"camo/server/internal/vision"
 )
 
 func main() {
@@ -36,6 +38,8 @@ func main() {
 	callDisplayTarget := flag.String("call-display-target", envOrDefault("CAMO_CALL_DISPLAY_TARGET", ""), "camera ID whose calls open fullscreen on this host (empty = disabled)")
 	callDisplayBrowser := flag.String("call-display-browser", envOrDefault("CAMO_CALL_DISPLAY_BROWSER", "brave"), "browser binary for the call display")
 	callDisplayURL := flag.String("call-display-url", envOrDefault("CAMO_CALL_DISPLAY_URL", ""), "call display page URL (default derived from -addr)")
+	snapshotFPS := flag.Float64("snapshot-fps", envFloatOrDefault("CAMO_SNAPSHOT_FPS", 1.0), "JPEG snapshots per second per H.264 camera (<= 0 disables)")
+	detectionTTL := flag.Duration("detection-ttl", envDurationOrDefault("CAMO_DETECTION_TTL", 4*time.Second), "how long posted detections stay visible")
 	flag.Parse()
 
 	var stunURLs []string
@@ -65,6 +69,32 @@ func main() {
 		defer mgr.Close()
 	}
 
+	var snapshots httpapi.SnapshotProvider
+	if *snapshotFPS > 0 {
+		snapTap := vision.NewSnapshotTap(vision.SnapshotConfig{
+			FPS:             *snapshotFPS,
+			RequestKeyframe: hub.RequestKeyframe,
+		})
+		hub.RegisterTap("vision-snapshot", snapTap)
+		defer func() {
+			_ = snapTap.Close()
+		}()
+		snapshots = snapTap
+	}
+	detections := vision.NewDetectionStore(*detectionTTL)
+
+	zoneStore, err := vision.NewZoneStore(prepareStorePath(os.Getenv("CAMO_ZONES_PATH")))
+	if err != nil {
+		log.Printf("zones disabled: %v", err)
+		zoneStore = nil
+	}
+	eventStore, err := vision.NewEventStore(prepareStorePath(os.Getenv("CAMO_EVENTS_PATH")), 0)
+	if err != nil {
+		log.Printf("events disabled: %v", err)
+		eventStore = nil
+	}
+	mediaStore := newMediaStore()
+
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
 
@@ -93,7 +123,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.NewHandler(hub),
+		Handler:           httpapi.NewHandlerWithMedia(hub, snapshots, detections, zoneStore, eventStore, mediaStore),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
@@ -136,6 +166,35 @@ func main() {
 	}
 }
 
+func prepareStorePath(raw string) string {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		return ""
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("create data dir for %s: %v", path, err)
+	}
+	return path
+}
+
+func newMediaStore() *vision.MediaStore {
+	dir := strings.TrimSpace(os.Getenv("CAMO_MEDIA_DIR"))
+	if dir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("media disabled: %v", err)
+		return nil
+	}
+	maxAge, err := time.ParseDuration(envOrDefault("CAMO_MEDIA_MAX_AGE", "48h"))
+	if err != nil {
+		log.Printf("invalid CAMO_MEDIA_MAX_AGE, using 48h: %v", err)
+		maxAge = 48 * time.Hour
+	}
+	maxMB := int64(envIntOrDefault("CAMO_MEDIA_MAX_MB", 300))
+	return vision.NewMediaStore(dir, maxAge, maxMB<<20)
+}
+
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
@@ -152,6 +211,30 @@ func callDisplayPageURL(configured, listenAddr, target string) string {
 		port = p
 	}
 	return "http://127.0.0.1:" + port + "/display?target=" + url.QueryEscape(relay.NormalizeCameraID(target))
+}
+
+func envFloatOrDefault(key string, fallback float64) float64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return fallback
+	}
+	return f
+}
+
+func envDurationOrDefault(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fallback
+	}
+	return d
 }
 
 func envIntOrDefault(key string, fallback int) int {
