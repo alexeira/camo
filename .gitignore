@@ -1,0 +1,9 @@
+.DS_Store
+server/bin/
+app/dist/
+app/build/
+app/.mygo/
+*.apk
+*.aab
+*.so
+app/mygo.ts
