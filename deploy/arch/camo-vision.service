@@ -1,0 +1,28 @@
+[Unit]
+Description=Camo cat detection worker (YOLO11 ONNX)
+After=network-online.target camo-server.service
+Wants=network-online.target camo-server.service
+
+[Service]
+Type=simple
+User=camo
+Nice=10
+WorkingDirectory=/opt/camo-vision
+EnvironmentFile=-/etc/camo/vision.env
+Environment=PYTHONUNBUFFERED=1
+Environment=CAMO_SERVER_URL=http://127.0.0.1:8080
+Environment=CAMO_MODEL_PATH=/var/lib/camo/models/yolo11s.onnx
+Environment=CAMO_CONF_THRESHOLD=0.25
+Environment=CAMO_IOU_THRESHOLD=0.45
+Environment=CAMO_POLL_INTERVAL=0.35
+Environment=CAMO_HOLD_SECONDS=1.0
+Environment=CAMO_ORT_THREADS=2
+Environment=CAMO_CROP_DIR=/var/lib/camo/crops
+Environment=CAMO_MOTION_ENABLED=1
+Environment=CAMO_VLM_REFS_DIR=/opt/camo-vision/refs
+ExecStart=/opt/camo-vision/.venv/bin/python /opt/camo-vision/worker.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
