@@ -1,0 +1,29 @@
+[Unit]
+Description=Camo multi-camera WebRTC home server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=camo
+SupplementaryGroups=video
+Environment=CAMO_ADDR=:8080
+Environment=CAMO_UDP_PORT=8443
+Environment=CAMO_LOCAL_CAM=pieza:/dev/video0
+Environment=CAMO_LOCAL_CAM_FORMAT=mjpeg
+Environment=CAMO_LOCAL_CAM_SIZE=1280x720
+Environment=CAMO_LOCAL_CAM_FPS=18
+Environment=CAMO_LOCAL_CAM_BITRATE=1000
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+Environment=CAMO_LOCAL_AUDIO=default
+Environment=CAMO_LOCAL_AUDIO_FORMAT=pulse
+Environment=CAMO_LOCAL_AUDIO_BITRATE=48
+Environment=CAMO_CALL_DISPLAY_TARGET=pieza
+Environment=CAMO_CALL_DISPLAY_BROWSER=/usr/sbin/brave
+ExecStart=/usr/local/bin/camo-server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
