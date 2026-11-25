@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Camo — Cámara del Notebook</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d10;
+      --card: #141920;
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #f3f6f9;
+      --muted: #9aa4b2;
+      --accent: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .wrap {
+      min-height: 100%;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--muted);
+    }
+    .dot.live { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    .fields {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    input, select {
+      width: 100%;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0b0e13;
+      color: var(--text);
+      padding: 9px 12px;
+      font-size: 14px;
+    }
+    .btns {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: transparent;
+    }
+    button:disabled { opacity: 0.45; cursor: default; }
+    .preview-box {
+      flex: 1;
+      min-height: 300px;
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      max-height: 70vh;
+      object-fit: contain;
+      background: #000;
+    }
+    .hint {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dim-overlay {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      z-index: 999;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      color: rgba(255, 255, 255, 0.22);
+      font-size: 14px;
+      padding: 24px;
+      user-select: none;
+    }
+    .dim-overlay[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <div class="row">
+        <div class="badge"><span class="dot" id="dot"></span><span id="status">Inactivo</span></div>
+        <span class="hint" id="stats">720p · 15–20 fps</span>
+      </div>
+      <div class="fields">
+        <div>
+          <label for="camName">Nombre de cámara</label>
+          <input id="camName" type="text" placeholder="living" autocomplete="off" spellcheck="false" />
+        </div>
+        <div>
+          <label for="deviceSelect">Cámara</label>
+          <select id="deviceSelect"><option value="">Predeterminada</option></select>
+        </div>
+      </div>
+      <div class="btns">
+        <button type="button" class="primary" id="toggleBtn">Iniciar cámara</button>
+        <button type="button" id="dimBtn" disabled>Atenuar pantalla</button>
+        <a href="/view" target="_blank" style="color: var(--muted); align-self: center; font-size: 13px; margin-left: auto;">Abrir visor /view ↗</a>
+      </div>
+      <div class="hint" id="detail">Abre esta página en el notebook para transmitir su webcam por /view y Tailscale.</div>
+    </section>
+
+    <section class="preview-box">
+      <video id="preview" autoplay playsinline muted></video>
+    </section>
+  </main>
+
+  <div class="dim-overlay" id="dimOverlay" hidden>
+    <div>Transmitiendo cámara del notebook<br/>Haz doble clic para volver a mostrar</div>
+  </div>
+
+  <script>
+    (() => {
+      const CAM_KEY = "camo.notebookCameraName";
+      const DEV_KEY = "camo.notebookDeviceId";
+      const camInput = document.getElementById("camName");
+      const deviceSelect = document.getElementById("deviceSelect");
+      const toggleBtn = document.getElementById("toggleBtn");
+      const dimBtn = document.getElementById("dimBtn");
+      const preview = document.getElementById("preview");
+      const dot = document.getElementById("dot");
+      const statusEl = document.getElementById("status");
+      const statsEl = document.getElementById("stats");
+      const detailEl = document.getElementById("detail");
+      const dimOverlay = document.getElementById("dimOverlay");
+
+      camInput.value = localStorage.getItem(CAM_KEY) || "living";
+
+      let stream = null;
+      let pc = null;
+      let running = false;
+      let dimmed = false;
+      let retryMs = 2000;
+      let retryTimer = null;
+      let wakeLock = null;
+
+      function setState(kind, text, detail) {
+        dot.className = "dot" + (kind ? " " + kind : "");
+        statusEl.textContent = text;
+        if (detail !== undefined) detailEl.textContent = detail;
+      }
+
+      async function refreshDevices() {
+        if (!navigator.mediaDevices?.enumerateDevices) return;
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const saved = localStorage.getItem(DEV_KEY) || "";
+          const cams = devices.filter((d) => d.kind === "videoinput");
+          deviceSelect.innerHTML = '<option value="">Predeterminada</option>';
+          cams.forEach((d, idx) => {
+            const opt = document.createElement("option");
+            opt.value = d.deviceId;
+            opt.textContent = d.label || `Cámara ${idx + 1}`;
+            if (d.deviceId === saved) opt.selected = true;
+            deviceSelect.appendChild(opt);
+          });
+        } catch (_) {}
+      }
+
+      function waitIceGathering(peer, timeoutMs = 2000) {
+        if (peer.iceGatheringState === "complete") return Promise.resolve();
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            peer.removeEventListener("icegatheringstatechange", onChange);
+            resolve();
+          }, timeoutMs);
+          function onChange() {
+            if (peer.iceGatheringState === "complete") {
+              clearTimeout(timer);
+              peer.removeEventListener("icegatheringstatechange", onChange);
+              resolve();
+            }
+          }
+          peer.addEventListener("icegatheringstatechange", onChange);
+        });
+      }
+
+      function preferLowPowerCodec(transceiver) {
+        if (typeof transceiver.setCodecPreferences !== "function" || typeof RTCRtpSender.getCapabilities !== "function") {
+          return;
+        }
+        const caps = RTCRtpSender.getCapabilities("video");
+        if (!caps?.codecs) return;
+        const h264 = [];
+        const vp8 = [];
+        const rest = [];
+        for (const c of caps.codecs) {
+          const mime = (c.mimeType || "").toLowerCase();
+          if (mime === "video/h264") h264.push(c);
+          else if (mime === "video/vp8") vp8.push(c);
+          else rest.push(c);
+        }
+        transceiver.setCodecPreferences([...h264, ...vp8, ...rest]);
+      }
+
+      async function tuneSender(sender) {
+        if (!sender?.getParameters) return;
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+          params.encodings[0].maxBitrate = 1200000;
+          params.encodings[0].maxFramerate = 20;
+          params.degradationPreference = "maintain-resolution";
+          await sender.setParameters(params);
+        } catch (_) {}
+      }
+
+      function closePeer() {
+        if (pc) {
+          pc.onconnectionstatechange = null;
+          try { pc.close(); } catch (_) {}
+          pc = null;
+        }
+      }
+
+      function scheduleReconnect() {
+        if (!running || retryTimer) return;
+        const wait = retryMs;
+        retryMs = Math.min(retryMs * 2, 15000);
+        setState("warn", "Reconectando...", `Reintentando en ${Math.round(wait / 1000)} s`);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          connectWebRTC();
+        }, wait);
+      }
+
+      async function connectWebRTC() {
+        if (!running || !stream) return;
+        closePeer();
+        const camName = (camInput.value.trim() || "living");
+        setState("warn", "Conectando...", `Publicando cámara "${camName}"...`);
+
+        try {
+          const peer = new RTCPeerConnection({ iceServers: [] });
+          pc = peer;
+
+          const track = stream.getVideoTracks()[0];
+          const transceiver = peer.addTransceiver(track, {
+            direction: "sendonly",
+            streams: [stream],
+          });
+          preferLowPowerCodec(transceiver);
+          await tuneSender(transceiver.sender);
+
+          peer.onconnectionstatechange = () => {
+            if (pc !== peer || !running) return;
+            const st = peer.connectionState;
+            if (st === "connected") {
+              retryMs = 2000;
+              setState("live", "Transmitiendo", `Cámara "${camName}" activa en el servidor local.`);
+            } else if (st === "disconnected" || st === "failed" || st === "closed") {
+              closePeer();
+              scheduleReconnect();
+            }
+          };
+
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+          await waitIceGathering(peer, 2000);
+
+          const res = await fetch("/api/publish?cam=" + encodeURIComponent(camName), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(peer.localDescription),
+          });
+          if (!res.ok) throw new Error(await res.text());
+          const answer = await res.json();
+          if (pc !== peer || !running) return;
+          await peer.setRemoteDescription(answer);
+        } catch (err) {
+          closePeer();
+          if (running) {
+            setState("err", "Sin enlace", err?.message || String(err));
+            scheduleReconnect();
+          }
+        }
+      }
+
+      function setDimmed(on) {
+        dimmed = on;
+        dimOverlay.hidden = !on;
+        preview.style.display = on ? "none" : "block";
+      }
+
+      async function start() {
+        const camName = camInput.value.trim() || "living";
+        camInput.value = camName;
+        localStorage.setItem(CAM_KEY, camName);
+        localStorage.setItem(DEV_KEY, deviceSelect.value || "");
+
+        running = true;
+        retryMs = 2000;
+        toggleBtn.textContent = "Detener";
+        camInput.disabled = true;
+        deviceSelect.disabled = true;
+        setState("warn", "Abriendo webcam...", "Solicitando acceso a cámara...");
+
+        try {
+          const videoConstraints = {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 18, min: 15, max: 20 },
+          };
+          if (deviceSelect.value) {
+            videoConstraints.deviceId = { exact: deviceSelect.value };
+          }
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints });
+          await refreshDevices();
+
+          preview.srcObject = stream;
+          const track = stream.getVideoTracks()[0];
+          const s = track.getSettings ? track.getSettings() : {};
+          statsEl.textContent = `${s.width || 1280}x${s.height || 720} · ${s.frameRate ? Math.round(s.frameRate) : 18} fps`;
+
+          dimBtn.disabled = false;
+          if ("wakeLock" in navigator && navigator.wakeLock?.request) {
+            wakeLock = await navigator.wakeLock.request("screen").catch(() => null);
+          }
+          await connectWebRTC();
+        } catch (err) {
+          await stop();
+          setState("err", "Error de cámara", err?.message || String(err));
+        }
+      }
+
+      async function stop() {
+        running = false;
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        closePeer();
+        setDimmed(false);
+        if (wakeLock) {
+          try { await wakeLock.release(); } catch (_) {}
+          wakeLock = null;
+        }
+        if (stream) {
+          for (const t of stream.getTracks()) t.stop();
+          stream = null;
+        }
+        preview.srcObject = null;
+        toggleBtn.textContent = "Iniciar cámara";
+        camInput.disabled = false;
+        deviceSelect.disabled = false;
+        dimBtn.disabled = true;
+        setState("", "Inactivo", "Transmisión detenida.");
+      }
+
+      toggleBtn.addEventListener("click", () => {
+        if (running) stop();
+        else start();
+      });
+
+      dimBtn.addEventListener("click", () => {
+        if (running) setDimmed(true);
+      });
+
+      dimOverlay.addEventListener("dblclick", () => setDimmed(false));
+
+      window.addEventListener("online", () => {
+        if (running && (!pc || pc.connectionState !== "connected")) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+          retryMs = 2000;
+          connectWebRTC();
+        }
+      });
+
+      refreshDevices();
+    })();
+  </script>
+</body>
+</html>

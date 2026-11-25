@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Camo — Cámaras en vivo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d10;
+      --bar: rgba(18, 22, 28, 0.86);
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #eef2f6;
+      --muted: #98a2b3;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .grid {
+      width: 100%;
+      min-height: 100%;
+      padding: 12px;
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      grid-auto-rows: minmax(300px, 1fr);
+    }
+    .grid.single {
+      grid-template-columns: 1fr;
+      height: 100%;
+    }
+    .tile {
+      position: relative;
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      min-height: 300px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .grid.single .tile {
+      height: calc(100vh - 24px);
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #000;
+    }
+    .topbar {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      background: var(--bar);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      z-index: 5;
+    }
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      min-width: 0;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 999px;
+      background: var(--warn);
+      flex: 0 0 auto;
+    }
+    .dot.live { background: var(--ok); }
+    .dot.error { background: var(--err); }
+    .meta {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 400;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .actions {
+      display: flex;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    button {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.14); }
+    button[hidden] { display: none; }
+    .audio-btn.on {
+      border-color: rgba(34, 197, 94, 0.55);
+      background: rgba(34, 197, 94, 0.18);
+      color: #dcfce7;
+    }
+    .call-btn.on {
+      border-color: rgba(239, 68, 68, 0.7);
+      background: rgba(239, 68, 68, 0.25);
+      color: #fee2e2;
+    }
+    video.call-pip {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      width: 160px;
+      height: 120px;
+      object-fit: cover;
+      transform: scaleX(-1);
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+      z-index: 6;
+    }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      max-width: calc(100% - 32px);
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--bar);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      z-index: 20;
+    }
+    .toast[hidden] { display: none; }
+    .empty {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-align: center;
+      padding: 24px;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .empty[hidden] { display: none; }
+    .empty code {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="grid single" id="grid"></div>
+  <div class="empty" id="emptyMsg">
+    <div>Esperando cámaras conectadas...</div>
+    <div>Notebook: <code>/camera</code> · Celular: app <code>Camo</code> vía Tailscale</div>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+
+  <script>
+    (() => {
+      const grid = document.getElementById("grid");
+      const emptyMsg = document.getElementById("emptyMsg");
+      const toastEl = document.getElementById("toast");
+      const filterCam = new URLSearchParams(location.search).get("cam");
+      const tiles = new Map();
+      let destroyed = false;
+      let activeCall = null;
+      let toastTimer = null;
+
+      function showToast(message) {
+        toastEl.textContent = message;
+        toastEl.hidden = false;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { toastEl.hidden = true; }, 5000);
+      }
+
+      function waitIceGathering(peer, timeoutMs = 2000) {
+        if (peer.iceGatheringState === "complete") return Promise.resolve();
+        return new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            peer.removeEventListener("icegatheringstatechange", onChange);
+            resolve();
+          }, timeoutMs);
+          function onChange() {
+            if (peer.iceGatheringState === "complete") {
+              clearTimeout(timer);
+              peer.removeEventListener("icegatheringstatechange", onChange);
+              resolve();
+            }
+          }
+          peer.addEventListener("icegatheringstatechange", onChange);
+        });
+      }
+
+      function preferVideoCodecs(transceiver) {
+        if (!transceiver.setCodecPreferences || !window.RTCRtpSender?.getCapabilities) return;
+        const codecs = RTCRtpSender.getCapabilities("video")?.codecs || [];
+        const preferred = ["video/h264", "video/vp8"];
+        const rank = (codec) => {
+          const i = preferred.indexOf(codec.mimeType.toLowerCase());
+          return i === -1 ? preferred.length : i;
+        };
+        transceiver.setCodecPreferences([...codecs].sort((a, b) => rank(a) - rank(b)));
+      }
+
+      function sendCallStop(target, useBeacon) {
+        const url = "/api/call/stop?target=" + encodeURIComponent(target);
+        if (useBeacon && navigator.sendBeacon && navigator.sendBeacon(url)) return;
+        fetch(url, { method: "POST", keepalive: true }).catch(() => {});
+      }
+
+      class OutgoingCall {
+        constructor(tile) {
+          this.tile = tile;
+          this.target = tile.id;
+          this.withVideo = tile.canCallVideo;
+          this.prevMuted = tile.muted;
+          this.pc = null;
+          this.stream = null;
+          this.pip = null;
+          this.published = false;
+          this.ended = false;
+        }
+
+        async start() {
+          this.tile.setMuted(true);
+          const constraints = {
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          };
+          if (this.withVideo) {
+            constraints.video = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20 } };
+          }
+          const stream = await navigator.mediaDevices.getUserMedia(constraints);
+          if (this.ended) {
+            stream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          this.stream = stream;
+          if (this.withVideo) this.showPip(stream);
+
+          const peer = new RTCPeerConnection({ iceServers: [] });
+          this.pc = peer;
+          for (const track of stream.getTracks()) {
+            const transceiver = peer.addTransceiver(track, { direction: "sendonly", streams: [stream] });
+            if (track.kind === "video") preferVideoCodecs(transceiver);
+          }
+          peer.onconnectionstatechange = () => {
+            if (this.pc !== peer) return;
+            if (["failed", "closed", "disconnected"].includes(peer.connectionState)) this.hangup();
+          };
+
+          await peer.setLocalDescription(await peer.createOffer());
+          await waitIceGathering(peer, 2000);
+          if (this.ended) return;
+
+          this.published = true;
+          const res = await fetch("/api/call/publish?target=" + encodeURIComponent(this.target), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(peer.localDescription),
+          });
+          if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "No se pudo iniciar la llamada");
+          const answer = await res.json();
+          if (this.ended) return;
+          await peer.setRemoteDescription(answer);
+        }
+
+        showPip(stream) {
+          this.pip = document.createElement("video");
+          this.pip.className = "call-pip";
+          this.pip.autoplay = true;
+          this.pip.playsInline = true;
+          this.pip.muted = true;
+          this.pip.srcObject = new MediaStream(stream.getVideoTracks());
+          this.tile.el.appendChild(this.pip);
+        }
+
+        hangup(useBeacon = false) {
+          if (this.ended) return;
+          this.ended = true;
+          if (activeCall === this) activeCall = null;
+          if (this.stream) this.stream.getTracks().forEach((track) => track.stop());
+          if (this.pc) {
+            this.pc.onconnectionstatechange = null;
+            try { this.pc.close(); } catch (_) {}
+            this.pc = null;
+          }
+          if (this.pip) {
+            this.pip.srcObject = null;
+            this.pip.remove();
+            this.pip = null;
+          }
+          if (this.published) sendCallStop(this.target, useBeacon);
+          if (!this.tile.closed) this.tile.setMuted(this.prevMuted);
+          this.tile.updateCallBtn();
+        }
+      }
+
+      async function toggleCall(tile) {
+        const current = activeCall;
+        if (current) {
+          current.hangup();
+          if (current.tile === tile) return;
+        }
+        if (!navigator.mediaDevices?.getUserMedia) {
+          showToast("Llamar requiere HTTPS (o localhost): el navegador bloquea el micrófono en HTTP.");
+          return;
+        }
+        const call = new OutgoingCall(tile);
+        activeCall = call;
+        tile.updateCallBtn();
+        try {
+          await call.start();
+        } catch (err) {
+          const hungUpByUser = call.ended;
+          call.hangup();
+          if (!hungUpByUser) showToast(err?.message || "No se pudo iniciar la llamada");
+        }
+      }
+
+      class CameraTile {
+        constructor(id, hasAudio, canCallVideo) {
+          this.id = id;
+          this.hasAudio = hasAudio;
+          this.canCallVideo = canCallVideo;
+          this.muted = true;
+          this.pc = null;
+          this.retryTimer = null;
+          this.statsTimer = null;
+          this.connecting = false;
+          this.closed = false;
+
+          this.el = document.createElement("section");
+          this.el.className = "tile";
+
+          const bar = document.createElement("header");
+          bar.className = "topbar";
+
+          const statusWrap = document.createElement("div");
+          statusWrap.className = "status";
+          this.dot = document.createElement("span");
+          this.dot.className = "dot";
+          this.titleEl = document.createElement("span");
+          this.titleEl.textContent = id;
+          this.metaEl = document.createElement("span");
+          this.metaEl.className = "meta";
+          statusWrap.append(this.dot, this.titleEl, this.metaEl);
+
+          const actions = document.createElement("div");
+          actions.className = "actions";
+          this.audioBtn = document.createElement("button");
+          this.audioBtn.type = "button";
+          this.audioBtn.className = "audio-btn";
+          this.audioBtn.onclick = () => this.setMuted(!this.muted);
+          const reconBtn = document.createElement("button");
+          reconBtn.type = "button";
+          reconBtn.textContent = "Reconectar";
+          reconBtn.onclick = () => {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = null;
+            this.connect();
+          };
+          const fsBtn = document.createElement("button");
+          fsBtn.type = "button";
+          fsBtn.textContent = "Pantalla";
+          fsBtn.onclick = () => {
+            if (document.fullscreenElement === this.el) {
+              document.exitFullscreen().catch(() => {});
+            } else if (this.el.requestFullscreen) {
+              this.el.requestFullscreen().catch(() => {});
+            }
+          };
+          this.callBtn = document.createElement("button");
+          this.callBtn.type = "button";
+          this.callBtn.className = "call-btn";
+          this.callBtn.onclick = () => toggleCall(this);
+          actions.append(this.callBtn, this.audioBtn, reconBtn, fsBtn);
+
+          bar.append(statusWrap, actions);
+
+          this.video = document.createElement("video");
+          this.video.autoplay = true;
+          this.video.playsInline = true;
+          this.video.muted = true;
+
+          this.el.append(bar, this.video);
+          grid.appendChild(this.el);
+          this.updateAudioBtn();
+          this.updateCallBtn();
+          this.connect();
+        }
+
+        updateCallBtn() {
+          const calling = activeCall?.tile === this;
+          this.callBtn.classList.toggle("on", calling);
+          this.callBtn.textContent = calling ? "📞 Colgar" : this.canCallVideo ? "📹 Llamar" : "🎙️ Hablar";
+          this.callBtn.setAttribute("aria-pressed", String(calling));
+          this.callBtn.setAttribute(
+            "aria-label",
+            (calling ? "Colgar llamada con " : this.canCallVideo ? "Llamar con video a " : "Hablar con ") + this.id,
+          );
+        }
+
+        setCanCallVideo(canCallVideo) {
+          if (this.canCallVideo === canCallVideo) return;
+          this.canCallVideo = canCallVideo;
+          this.updateCallBtn();
+        }
+
+        updateAudioBtn() {
+          this.audioBtn.hidden = !this.hasAudio;
+          this.audioBtn.classList.toggle("on", !this.muted);
+          this.audioBtn.textContent = this.muted ? "🔇 Audio" : "🔊 Audio";
+          this.audioBtn.setAttribute("aria-pressed", String(!this.muted));
+          this.audioBtn.setAttribute(
+            "aria-label",
+            (this.muted ? "Activar audio de " : "Silenciar audio de ") + this.id,
+          );
+        }
+
+        setMuted(muted) {
+          this.muted = muted;
+          this.video.muted = muted;
+          if (!muted) {
+            this.video.volume = 1;
+            if (this.video.srcObject) {
+              this.video.play().catch(() => this.setMuted(true));
+            }
+          }
+          this.updateAudioBtn();
+        }
+
+        setHasAudio(hasAudio) {
+          if (this.hasAudio === hasAudio) return;
+          this.hasAudio = hasAudio;
+          if (!hasAudio) this.setMuted(true);
+          this.updateAudioBtn();
+          if (hasAudio) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = null;
+            this.connect();
+          }
+        }
+
+        setState(kind, meta) {
+          this.dot.className = "dot" + (kind === "live" ? " live" : kind === "error" ? " error" : "");
+          if (meta !== undefined) this.metaEl.textContent = meta;
+        }
+
+        cleanupPeer() {
+          if (this.statsTimer) {
+            clearInterval(this.statsTimer);
+            this.statsTimer = null;
+          }
+          if (this.pc) {
+            this.pc.ontrack = null;
+            this.pc.onconnectionstatechange = null;
+            try { this.pc.close(); } catch (_) {}
+            this.pc = null;
+          }
+          this.video.srcObject = null;
+        }
+
+        scheduleRetry(delayMs = 2000) {
+          if (this.closed || destroyed || this.retryTimer) return;
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            this.connect();
+          }, delayMs);
+        }
+
+        startStatsLoop(peer) {
+          if (this.statsTimer) clearInterval(this.statsTimer);
+          this.statsTimer = setInterval(async () => {
+            if (!peer || peer.connectionState !== "connected") return;
+            try {
+              const stats = await peer.getStats();
+              let fps = "";
+              stats.forEach((report) => {
+                if (report.type === "inbound-rtp" && report.kind === "video" && typeof report.framesPerSecond === "number") {
+                  fps = Math.round(report.framesPerSecond) + " fps";
+                }
+              });
+              const res = this.video.videoWidth && this.video.videoHeight
+                ? `${this.video.videoWidth}x${this.video.videoHeight}`
+                : "";
+              this.metaEl.textContent = [res, fps].filter(Boolean).join(" · ");
+            } catch (_) {}
+          }, 1500);
+        }
+
+        async connect() {
+          if (this.closed || destroyed || this.connecting) return;
+          this.connecting = true;
+          clearTimeout(this.retryTimer);
+          this.retryTimer = null;
+          this.cleanupPeer();
+          this.setState("wait", "Conectando...");
+
+          try {
+            const peer = new RTCPeerConnection({ iceServers: [] });
+            this.pc = peer;
+            peer.addTransceiver("video", { direction: "recvonly" });
+            if (this.hasAudio) peer.addTransceiver("audio", { direction: "recvonly" });
+
+            const mediaStream = new MediaStream();
+            let statsStarted = false;
+            peer.ontrack = (ev) => {
+              if (this.pc !== peer) return;
+              mediaStream.addTrack(ev.track);
+              if (this.video.srcObject !== mediaStream) this.video.srcObject = mediaStream;
+              this.video.muted = this.muted;
+              this.video.play().catch(() => {
+                if (!this.muted) {
+                  this.setMuted(true);
+                  this.video.play().catch(() => {});
+                }
+              });
+              this.setState("live", "En vivo");
+              if (!statsStarted) {
+                statsStarted = true;
+                this.startStatsLoop(peer);
+              }
+            };
+
+            peer.onconnectionstatechange = () => {
+              if (this.pc !== peer) return;
+              const st = peer.connectionState;
+              if (st === "connected") {
+                this.setState("live");
+              } else if (st === "disconnected" || st === "failed" || st === "closed") {
+                this.setState("wait", "Reconectando...");
+                this.cleanupPeer();
+                this.scheduleRetry(2000);
+              }
+            };
+
+            const offer = await peer.createOffer();
+            await peer.setLocalDescription(offer);
+            await waitIceGathering(peer, 2000);
+
+            const res = await fetch("/api/view?cam=" + encodeURIComponent(this.id), {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(peer.localDescription),
+            });
+            if (res.status === 503) {
+              this.setState("wait", "Sin señal");
+              this.cleanupPeer();
+              this.scheduleRetry(2000);
+              return;
+            }
+            if (!res.ok) throw new Error(await res.text());
+            const answer = await res.json();
+            if (this.pc !== peer) return;
+            await peer.setRemoteDescription(answer);
+          } catch (err) {
+            this.setState("error", err?.message || "Error");
+            this.cleanupPeer();
+            this.scheduleRetry(2500);
+          } finally {
+            this.connecting = false;
+          }
+        }
+
+        destroy() {
+          if (activeCall?.tile === this) activeCall.hangup();
+          this.closed = true;
+          clearTimeout(this.retryTimer);
+          this.retryTimer = null;
+          this.cleanupPeer();
+          this.el.remove();
+        }
+      }
+
+      async function syncCameras() {
+        if (destroyed) return;
+        try {
+          const res = await fetch("/api/status", { cache: "no-store" });
+          if (!res.ok) return;
+          const st = await res.json();
+          const list = (st.cameras || []).filter((c) => c.online && (!filterCam || c.id === filterCam));
+          const activeIDs = new Set(list.map((c) => c.id));
+
+          for (const [id, tile] of tiles.entries()) {
+            if (!activeIDs.has(id)) {
+              tile.destroy();
+              tiles.delete(id);
+            }
+          }
+          for (const cam of list) {
+            const hasAudio = Boolean(cam.hasAudio);
+            const canCallVideo = Boolean(cam.canCallVideo);
+            const tile = tiles.get(cam.id);
+            if (tile) {
+              tile.setHasAudio(hasAudio);
+              tile.setCanCallVideo(canCallVideo);
+            } else {
+              tiles.set(cam.id, new CameraTile(cam.id, hasAudio, canCallVideo));
+            }
+          }
+
+          emptyMsg.hidden = tiles.size > 0;
+          grid.className = tiles.size <= 1 ? "grid single" : "grid";
+        } catch (_) {}
+      }
+
+      function hangupOnUnload() {
+        activeCall?.hangup(true);
+      }
+      window.addEventListener("pagehide", hangupOnUnload);
+
+      window.addEventListener("beforeunload", () => {
+        hangupOnUnload();
+        destroyed = true;
+        for (const tile of tiles.values()) tile.destroy();
+        tiles.clear();
+      });
+
+      syncCameras();
+      setInterval(syncCameras, 2500);
+    })();
+  </script>
+</body>
+</html>
