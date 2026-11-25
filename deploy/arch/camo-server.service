@@ -12,8 +12,8 @@ Environment=CAMO_UDP_PORT=8443
 Environment=CAMO_LOCAL_CAM=pieza:/dev/video0
 Environment=CAMO_LOCAL_CAM_FORMAT=mjpeg
 Environment=CAMO_LOCAL_CAM_SIZE=1280x720
-Environment=CAMO_LOCAL_CAM_FPS=18
-Environment=CAMO_LOCAL_CAM_BITRATE=1000
+Environment=CAMO_LOCAL_CAM_FPS=30
+Environment=CAMO_LOCAL_CAM_BITRATE=1800
 Environment=XDG_RUNTIME_DIR=/run/user/1000
 Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
 Environment=CAMO_LOCAL_AUDIO=default
@@ -21,6 +21,12 @@ Environment=CAMO_LOCAL_AUDIO_FORMAT=pulse
 Environment=CAMO_LOCAL_AUDIO_BITRATE=48
 Environment=CAMO_CALL_DISPLAY_TARGET=pieza
 Environment=CAMO_CALL_DISPLAY_BROWSER=/usr/sbin/brave
+Environment=CAMO_SNAPSHOT_FPS=2.5
+Environment=CAMO_ZONES_PATH=/var/lib/camo/zones.json
+Environment=CAMO_EVENTS_PATH=/var/lib/camo/events.jsonl
+Environment=CAMO_MEDIA_DIR=/var/lib/camo/media
+Environment=CAMO_MEDIA_MAX_AGE=48h
+Environment=CAMO_MEDIA_MAX_MB=300
 ExecStart=/usr/local/bin/camo-server
 Restart=always
 RestartSec=3
