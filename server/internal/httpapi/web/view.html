@@ -626,10 +626,6 @@
       }
       video { height: auto; aspect-ratio: 16 / 9; }
       video.call-pip { width: 96px; height: 72px; right: 8px; bottom: 8px; aspect-ratio: auto; }
-    }
-    @media (max-width: 380px) {
-      .actions { gap: 4px; }
-      .topbar button { padding: 4px 6px; }
       .activity-panel {
         flex: 0 0 auto;
         width: 100%;
@@ -639,6 +635,10 @@
         padding-bottom: 14px;
       }
       .feed-scroll { max-height: 70vh; flex: 0 1 auto; padding-bottom: 6px; }
+    }
+    @media (max-width: 380px) {
+      .actions { gap: 4px; }
+      .topbar button { padding: 4px 6px; }
     }
     @media (prefers-reduced-motion: reduce) {
       .ac-card.is-new { animation: none; }
