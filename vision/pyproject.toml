@@ -1,0 +1,10 @@
+[project]
+name = "camo-vision"
+version = "0.1.0"
+description = "Worker de detección de gatos con YOLO11 ONNX para camo"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "onnxruntime>=1.19",
+    "numpy>=1.26",
+    "pillow>=10.0",
+]
