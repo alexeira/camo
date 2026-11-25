@@ -3,17 +3,58 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"camo/server/internal/httpapi/web"
 	"camo/server/internal/relay"
+	"camo/server/internal/vision"
 	"github.com/pion/webrtc/v4"
 )
 
-const maxSignalingBodyBytes = 1 << 20
+const (
+	maxSignalingBodyBytes  = 1 << 20
+	maxDetectionsBodyBytes = 64 << 10
+	maxZonesBodyBytes      = 64 << 10
+	maxEventBodyBytes      = 16 << 10
+	maxMediaBodyBytes      = 5 << 20
+)
+
+type SnapshotProvider interface {
+	Latest(cameraID string) (vision.Snapshot, bool)
+}
 
 func NewHandler(hub *relay.Hub) http.Handler {
+	return NewHandlerWithVision(hub, nil, nil)
+}
+
+func NewHandlerWithVision(hub *relay.Hub, snapshots SnapshotProvider, detections *vision.DetectionStore) http.Handler {
+	return NewHandlerWithActivity(hub, snapshots, detections, nil, nil)
+}
+
+func NewHandlerWithActivity(
+	hub *relay.Hub,
+	snapshots SnapshotProvider,
+	detections *vision.DetectionStore,
+	zones *vision.ZoneStore,
+	events *vision.EventStore,
+) http.Handler {
+	return NewHandlerWithMedia(hub, snapshots, detections, zones, events, nil)
+}
+
+func NewHandlerWithMedia(
+	hub *relay.Hub,
+	snapshots SnapshotProvider,
+	detections *vision.DetectionStore,
+	zones *vision.ZoneStore,
+	events *vision.EventStore,
+	media *vision.MediaStore,
+) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +66,9 @@ func NewHandler(hub *relay.Hub) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(web.ViewHTML)
 	})
+
+	mux.HandleFunc("GET /assets/milo.png", pngHandler(web.MiloPNG))
+	mux.HandleFunc("GET /assets/luna.png", pngHandler(web.LunaPNG))
 
 	mux.HandleFunc("GET /camera", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -116,14 +160,186 @@ func NewHandler(hub *relay.Hub) http.Handler {
 		writeJSON(w, http.StatusOK, hub.CallStatuses())
 	})
 
+	mux.HandleFunc("GET /api/snapshot", func(w http.ResponseWriter, r *http.Request) {
+		if snapshots == nil {
+			writeError(w, http.StatusNotFound, "snapshots disabled")
+			return
+		}
+		snap, ok := snapshots.Latest(relay.NormalizeCameraID(r.URL.Query().Get("cam")))
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "no snapshot available")
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Camo-Timestamp", snap.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		_, _ = w.Write(snap.JPEG)
+	})
+
+	mux.HandleFunc("POST /api/detections", func(w http.ResponseWriter, r *http.Request) {
+		if detections == nil {
+			writeError(w, http.StatusNotFound, "detections disabled")
+			return
+		}
+		var body struct {
+			Boxes []vision.Box `json:"boxes"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxDetectionsBodyBytes)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON detections")
+			return
+		}
+		camID := r.URL.Query().Get("cam")
+		detections.Update(camID, body.Boxes)
+		stored, _ := detections.Get(camID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(stored.Boxes)})
+	})
+
+	mux.HandleFunc("GET /api/detections", func(w http.ResponseWriter, r *http.Request) {
+		cameras := map[string]vision.CameraDetections{}
+		if detections != nil {
+			if cam := r.URL.Query().Get("cam"); cam != "" {
+				if entry, ok := detections.Get(cam); ok {
+					cameras[entry.CameraID] = entry
+				}
+			} else {
+				cameras = detections.All()
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cameras": cameras})
+	})
+
+	mux.HandleFunc("GET /api/zones", func(w http.ResponseWriter, r *http.Request) {
+		if zones == nil {
+			writeError(w, http.StatusNotFound, "zones disabled")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"zones": zones.List(r.URL.Query().Get("cam"))})
+	})
+
+	mux.HandleFunc("PUT /api/zones", func(w http.ResponseWriter, r *http.Request) {
+		if zones == nil {
+			writeError(w, http.StatusNotFound, "zones disabled")
+			return
+		}
+		camID := strings.TrimSpace(r.URL.Query().Get("cam"))
+		if camID == "" {
+			writeError(w, http.StatusBadRequest, "cam is required")
+			return
+		}
+		var body struct {
+			Zones []vision.Zone `json:"zones"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxZonesBodyBytes)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON zones")
+			return
+		}
+		saved, err := zones.ReplaceCamera(camID, body.Zones)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"zones": saved})
+	})
+
+	mux.HandleFunc("GET /api/events", func(w http.ResponseWriter, r *http.Request) {
+		if events == nil {
+			writeError(w, http.StatusNotFound, "events disabled")
+			return
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		list, lastSeen := events.List(r.URL.Query().Get("cat"), limit)
+		writeJSON(w, http.StatusOK, map[string]any{"events": list, "lastSeen": lastSeen})
+	})
+
+	mux.HandleFunc("POST /api/events", func(w http.ResponseWriter, r *http.Request) {
+		if events == nil {
+			writeError(w, http.StatusNotFound, "events disabled")
+			return
+		}
+		var ev vision.Event
+		r.Body = http.MaxBytesReader(w, r.Body, maxEventBodyBytes)
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON event")
+			return
+		}
+		created, err := events.Add(ev)
+		if errors.Is(err, vision.ErrEmptyEventText) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err != nil {
+			log.Printf("persist event: %v", err)
+		}
+		writeJSON(w, http.StatusOK, created)
+	})
+
+	mux.HandleFunc("POST /api/media", func(w http.ResponseWriter, r *http.Request) {
+		if media == nil {
+			writeError(w, http.StatusNotFound, "media disabled")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxMediaBodyBytes)
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid or oversized body")
+			return
+		}
+		name, err := media.Save(r.URL.Query().Get("prefix"), data)
+		if errors.Is(err, vision.ErrInvalidMedia) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err != nil {
+			log.Printf("save media: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not save media")
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"name": name, "url": "/api/media/" + name, "bytes": len(data)})
+	})
+
+	mux.HandleFunc("GET /api/media/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if media == nil {
+			writeError(w, http.StatusNotFound, "media disabled")
+			return
+		}
+		data, err := media.ReadFile(r.PathValue("name"))
+		if errors.Is(err, vision.ErrInvalidMediaName) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, http.StatusNotFound, "media not found")
+			return
+		}
+		if err != nil {
+			log.Printf("read media: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not read media")
+			return
+		}
+		w.Header().Set("Content-Type", "image/webp")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+		_, _ = w.Write(data)
+	})
+
 	return withCORS(mux)
+}
+
+func pngHandler(data []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(data)
+	}
 }
 
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
