@@ -7,3 +7,6 @@ app/.mygo/
 *.aab
 *.so
 app/mygo.ts
+__pycache__/
+*.pyc
+.venv/
