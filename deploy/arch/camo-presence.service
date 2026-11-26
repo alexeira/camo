@@ -1,0 +1,15 @@
+[Unit]
+Description=Camo presence: stop camo-vision while the phone is on the home LAN
+After=network-online.target camo-vision.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/camo/presence.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /opt/camo-vision/presence.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

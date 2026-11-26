@@ -150,3 +150,30 @@ type PacketTap interface {
 ```
 
 En Fase 2 bastará con registrar un worker con `hub.RegisterTap("vision", worker)` para decodificar solo frames periódicos de cada cámara (`living`, `pieza`), evaluar sus zonas (`pieza`, `plato`, `agua`, `arenero`) y emitir eventos tipo `"Luna tomó agua"` sin afectar el reenvío en vivo.
+
+---
+
+## 6. Detección de gatos (`vision/`) y presencia
+
+`vision/` es el worker `camo-vision` (YOLO11 ONNX + movimiento por zonas + verificación VLM) que corre en Arch desde `/opt/camo-vision` con [deploy/arch/camo-vision.service](deploy/arch/camo-vision.service). Su configuración privada (`CAMO_VLM_*`) vive en `/etc/camo/vision.env`, fuera del repo.
+
+Tests:
+```sh
+cd vision
+python3 -m unittest discover -s tests
+```
+
+### Presencia: camo-vision solo cuando no estás en casa
+
+`vision/presence.py` hace `arping` cada 30 s a la MAC del iPhone en la LAN. Si respondió en los últimos 10 min, detiene `camo-vision`; si no, lo arranca. Sin respuesta desde el arranque, o si el sondeo falla, la detección queda activa. Al detener `camo-presence`, vuelve a arrancar `camo-vision`.
+
+Instalación en Arch (corre como root: `arping` necesita `CAP_NET_RAW` y controla una unit de sistema):
+```sh
+sudo install -m 644 vision/presence.py /opt/camo-vision/presence.py
+sudo install -m 600 deploy/arch/presence.env.example /etc/camo/presence.env   # edita la MAC y la IP
+sudo install -m 644 deploy/arch/camo-presence.service /etc/systemd/system/camo-presence.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now camo-presence
+journalctl -u camo-presence -f
+```
+En el iPhone, deja la "Dirección Wi-Fi privada" de la red de casa en **Fija**, y de preferencia reserva su IP en el router (`CAMO_PRESENCE_IP`).
