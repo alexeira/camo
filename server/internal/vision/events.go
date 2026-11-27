@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,6 @@ const (
 	maxEventURLLen    = 200
 	eventMediaPrefix  = "/api/media/"
 	defaultEventKind  = "info"
-	catLuna          = "luna"
-	catMilo         = "milo"
 	catGeneric        = "gato"
 )
 
@@ -61,6 +60,7 @@ type EventStore struct {
 	now         func() time.Time
 
 	mu        sync.RWMutex
+	cats      []string
 	events    []Event
 	lastSeen  map[string]LastSeen
 	fileLines int
@@ -83,6 +83,14 @@ func NewEventStore(filePath string, maxInMemory int) (*EventStore, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// SetCats sets the identified cats. Events for any other cat are stored as the
+// generic cat.
+func (s *EventStore) SetCats(cats *CatRegistry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cats = cats.IDs()
 }
 
 func (s *EventStore) load() error {
@@ -134,7 +142,7 @@ func (s *EventStore) Add(ev Event) (Event, error) {
 	if ev.Text == "" {
 		return Event{}, ErrEmptyEventText
 	}
-	ev.Cat = normalizeCat(ev.Cat)
+	ev.Cat = s.normalizeCat(ev.Cat)
 	ev.CameraID = relay.NormalizeCameraID(ev.CameraID)
 	ev.Zone = truncateRunes(strings.TrimSpace(ev.Zone), maxEventZoneRunes)
 	ev.Kind = truncateRunes(strings.TrimSpace(ev.Kind), maxEventKindRunes)
@@ -221,8 +229,8 @@ func (s *EventStore) List(cat string, limit int) ([]Event, map[string]LastSeen) 
 			out = append(out, s.events[i])
 		}
 	}
-	seen := make(map[string]LastSeen, 2)
-	for _, name := range []string{catLuna, catMilo} {
+	seen := make(map[string]LastSeen, len(s.cats))
+	for _, name := range s.cats {
 		if ls, ok := s.lastSeen[name]; ok {
 			seen[name] = ls
 		}
@@ -230,13 +238,14 @@ func (s *EventStore) List(cat string, limit int) ([]Event, map[string]LastSeen) 
 	return out, seen
 }
 
-func normalizeCat(raw string) string {
-	switch c := strings.ToLower(strings.TrimSpace(raw)); c {
-	case catLuna, catMilo:
+func (s *EventStore) normalizeCat(raw string) string {
+	c := strings.ToLower(strings.TrimSpace(raw))
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if slices.Contains(s.cats, c) {
 		return c
-	default:
-		return catGeneric
 	}
+	return catGeneric
 }
 
 func sanitizeMediaURL(raw string) string {

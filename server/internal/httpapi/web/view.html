@@ -434,8 +434,6 @@
       line-height: 1.4;
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
     }
-    .cat-luna .ac-pill { background: #f97316; color: #fff7ed; }
-    .cat-milo .ac-pill { background: #64748b; color: #f8fafc; }
     .cat-gato .ac-pill { background: #475569; color: #f1f5f9; }
     .ac-frame {
       border-radius: 24px;
@@ -674,8 +672,6 @@
       <section class="seen-strip" id="seenStrip" aria-label="Última vez visto"></section>
       <div class="filters" id="filters" role="group" aria-label="Filtrar por gato">
         <button type="button" data-cat="all" class="on" aria-pressed="true">Todos</button>
-        <button type="button" data-cat="luna" aria-pressed="false">Luna</button>
-        <button type="button" data-cat="milo" aria-pressed="false">Milo</button>
       </div>
       <div class="feed-scroll">
         <div class="feed" id="feed" aria-live="polite"></div>
@@ -737,8 +733,10 @@
         { name: "Arenero", action: "Fue al arenero." },
         { name: "Cama", action: "Se subió a la cama." },
       ];
-      const CAT_NAMES = { luna: "Luna", milo: "Milo", gato: "Gato" };
-      const CAT_AVATARS = { luna: "/assets/luna.png", milo: "/assets/milo.png" };
+      const CAT_NAMES = { gato: "Gato" };
+      const CAT_AVATARS = {};
+      const CAT_COLORS = {};
+      let catIds = [];
       const zonesByCam = new Map();
       const cards = new Map();
       let zoneEditing = false;
@@ -1014,6 +1012,7 @@
         const pill = document.createElement("span");
         pill.className = "ac-pill";
         pill.textContent = CAT_NAMES[cat];
+        if (CAT_COLORS[cat]) pill.style.background = CAT_COLORS[cat];
 
         const frame = document.createElement("div");
         frame.className = "ac-frame";
@@ -1080,7 +1079,7 @@
       function renderLastSeen() {
         const strip = document.getElementById("seenStrip");
         if (!strip.children.length) {
-          for (const cat of ["luna", "milo"]) {
+          for (const cat of catIds) {
             const item = document.createElement("div");
             item.className = "seen-item";
             item.dataset.cat = cat;
@@ -1125,6 +1124,41 @@
         } catch (_) {
         } finally {
           eventsInFlight = false;
+        }
+      }
+
+      async function loadCats() {
+        try {
+          const res = await fetch("/api/cats", { cache: "no-store" });
+          if (!res.ok) return;
+          const data = await res.json();
+          for (const cat of Array.isArray(data.cats) ? data.cats : []) {
+            CAT_NAMES[cat.id] = cat.name;
+            if (cat.avatar) CAT_AVATARS[cat.id] = cat.avatar;
+            if (cat.color) CAT_COLORS[cat.id] = cat.color;
+          }
+          catIds = Object.keys(CAT_NAMES).filter((id) => id !== "gato");
+        } catch (_) {
+          return;
+        }
+        renderCatFilters();
+        document.getElementById("seenStrip").replaceChildren();
+        renderLastSeen();
+        for (const el of cards.values()) el.remove();
+        cards.clear();
+        renderEvents(latestEvents, false);
+      }
+
+      function renderCatFilters() {
+        const filters = document.getElementById("filters");
+        for (const cat of catIds) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.cat = cat;
+          btn.setAttribute("aria-pressed", "false");
+          btn.textContent = CAT_NAMES[cat];
+          btn.onclick = () => setCatFilter(cat);
+          filters.append(btn);
         }
       }
 
@@ -1942,6 +1976,7 @@
       setPanelCollapsed(loadPanelCollapsed());
       renderLastSeen();
       syncEventsPolling();
+      loadCats();
     })();
   </script>
 </body>

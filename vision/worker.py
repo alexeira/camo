@@ -12,6 +12,7 @@ import urllib.request
 from dataclasses import dataclass, replace
 
 from activity import ActivityEngine, ActivityEvent, Zone, match_zone
+from cats import Cats, load_cats
 from detector import CatDetector, CatTracker, CropSampler, classify_cat, decode_jpeg
 from motion import (
     ZoneChange,
@@ -408,7 +409,7 @@ def load_config(env=os.environ) -> dict:
         "vlm_max_tokens": int(env.get("CAMO_VLM_MAX_TOKENS", "1500")),
         "vlm_timeout": float(env.get("CAMO_VLM_TIMEOUT", "25")),
         "vlm_min_interval": float(env.get("CAMO_VLM_MIN_INTERVAL", "30")),
-        "vlm_refs_dir": env.get("CAMO_VLM_REFS_DIR", ""),
+        "cats_path": env.get("CAMO_CATS_PATH", "/etc/camo/cats.json"),
     }
 
 
@@ -416,7 +417,7 @@ def _flag(value: str) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
-def build_vlm(config: dict) -> VlmVerifier | None:
+def build_vlm(config: dict, cats: Cats = Cats()) -> VlmVerifier | None:
     if not config["vlm_enabled"]:
         return None
     if not (config["vlm_base_url"] and config["vlm_model"]):
@@ -432,13 +433,15 @@ def build_vlm(config: dict) -> VlmVerifier | None:
         max_tokens=config["vlm_max_tokens"],
         daily_limit=config["vlm_daily_limit"],
         min_interval=config["vlm_min_interval"],
-        refs_dir=config["vlm_refs_dir"],
+        cats=cats,
     )
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config = load_config()
+    cats = load_cats(config["cats_path"])
+    log.info("gatos identificados: %s", ", ".join(cats.ids) or "ninguno")
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
@@ -452,11 +455,11 @@ def main() -> None:
     worker = VisionWorker(
         HttpClient(config["server_url"]),
         detector,
-        CatTracker(config["hold_seconds"]),
+        CatTracker(config["hold_seconds"], cats=cats),
         CropSampler(config["crop_dir"]),
-        ActivityEngine(),
+        ActivityEngine(cats=cats),
         motion=ZoneMotionTracker() if config["motion_enabled"] else None,
-        vlm=build_vlm(config),
+        vlm=build_vlm(config, cats),
     )
     log.info("worker iniciado: %s, modelo %s", config["server_url"], config["model_path"])
     while not stop.is_set():

@@ -16,21 +16,35 @@ from typing import Callable
 from PIL import Image
 
 from activity import Zone
+from cats import GENERIC, Cats
 from motion import encode_jpeg
 
 log = logging.getLogger("camo-vision")
 
-VALID_CATS = ("luna", "milo", "gato", "none")
-REFERENCE_FILES = (("luna", "luna.png"), ("milo", "milo.png"))
 REFERENCE_MAX_SIDE = 256
 USER_AGENT = "camo-vision/1.0"
 PROMPT = (
     "La imagen es una comparación de la cámara '{camera}', zona '{zone}': a la izquierda "
     "ANTES y a la derecha DESPUÉS. Indica si en DESPUÉS hay un gato que no estaba en ANTES. "
-    "Luna y Milo son los gatos de la casa; las imágenes de referencia, si hay, los muestran. "
+    "{household}"
     'Responde SOLO con JSON estricto: {{"present": true|false, '
-    '"cat": "luna"|"milo"|"gato"|"none", "confidence": 0.0-1.0, "reason": "..."}}'
+    '"cat": {choices}, "confidence": 0.0-1.0, "reason": "..."}}'
 )
+
+
+def _valid_cats(cats: Cats) -> tuple[str, ...]:
+    return (*cats.ids, GENERIC, "none")
+
+
+def build_prompt(cats: Cats, camera: str, zone: str) -> str:
+    names = [cat.name for cat in cats.cats]
+    household = ""
+    if names:
+        joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " y " + names[-1]
+        verb = "es el gato" if len(names) == 1 else "son los gatos"
+        household = f"{joined} {verb} de la casa; las imágenes de referencia, si hay, los muestran. "
+    choices = "|".join(f'"{cat_id}"' for cat_id in _valid_cats(cats))
+    return PROMPT.format(camera=camera, zone=zone, household=household, choices=choices)
 
 
 @dataclass(frozen=True)
@@ -54,21 +68,21 @@ def _data_url(mime: str, data: bytes) -> str:
     return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
 
-def _load_references(refs_dir: str) -> list[tuple[str, str]]:
-    if not refs_dir:
-        return []
+def _load_references(cats: Cats) -> list[tuple[str, str]]:
     references: list[tuple[str, str]] = []
-    for name, filename in REFERENCE_FILES:
+    for cat in cats.cats:
+        if not cat.photo:
+            continue
         try:
-            with Image.open(Path(refs_dir) / filename) as source:
+            with Image.open(Path(cat.photo)) as source:
                 image = source.convert("RGB")
             image.thumbnail((REFERENCE_MAX_SIDE, REFERENCE_MAX_SIDE))
             buffer = io.BytesIO()
             image.save(buffer, "PNG")
         except (OSError, ValueError) as err:
-            log.warning("referencia %s no disponible: %s", filename, err)
+            log.warning("referencia de %s no disponible: %s", cat.name, err)
             continue
-        references.append((name, _data_url("image/png", buffer.getvalue())))
+        references.append((cat.name, _data_url("image/png", buffer.getvalue())))
     return references
 
 
@@ -96,11 +110,11 @@ def _as_bool(value) -> bool:
     return bool(value)
 
 
-def _normalize(parsed: dict) -> VlmResult:
+def _normalize(parsed: dict, cats: Cats) -> VlmResult:
     present = _as_bool(parsed.get("present", False))
     cat = str(parsed.get("cat", "none")).strip().lower()
-    if cat not in VALID_CATS:
-        cat = "gato" if present else "none"
+    if cat not in _valid_cats(cats):
+        cat = GENERIC if present else "none"
     if cat == "none":
         present = False
     elif not present:
@@ -133,7 +147,7 @@ class VlmVerifier:
         max_tokens: int = 1500,
         daily_limit: int = 80,
         min_interval: float = 30.0,
-        refs_dir: str = "",
+        cats: Cats = Cats(),
         clock: Callable[[], float] = time.monotonic,
         date_fn: Callable[[], object] | None = None,
         opener=None,
@@ -148,7 +162,8 @@ class VlmVerifier:
         self._clock = clock
         self._date_fn = date_fn or datetime.date.today
         self._opener = opener or urllib.request.urlopen
-        self._references = _load_references(refs_dir)
+        self._cats = cats
+        self._references = _load_references(cats)
         self._lock = threading.Lock()
         self._day: object = None
         self._calls_today = 0
@@ -188,10 +203,10 @@ class VlmVerifier:
 
     def _ask(self, camera_id: str, zone: Zone, compare_image) -> VlmResult:
         content: list[dict] = [
-            {"type": "text", "text": PROMPT.format(camera=camera_id, zone=zone.name)}
+            {"type": "text", "text": build_prompt(self._cats, camera_id, zone.name)}
         ]
         for name, url in self._references:
-            content.append({"type": "text", "text": f"Referencia de {name.capitalize()}:"})
+            content.append({"type": "text", "text": f"Referencia de {name}:"})
             content.append({"type": "image_url", "image_url": {"url": url}})
         content.append(
             {
@@ -213,4 +228,4 @@ class VlmVerifier:
         )
         with self._opener(request, timeout=self._timeout) as response:
             body = response.read()
-        return _normalize(_extract_json(_message_text(body)))
+        return _normalize(_extract_json(_message_text(body)), self._cats)

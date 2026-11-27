@@ -94,6 +94,14 @@ func main() {
 		eventStore = nil
 	}
 	mediaStore := newMediaStore()
+	cats, err := vision.LoadCats(envOrDefault("CAMO_CATS_PATH", "/etc/camo/cats.json"))
+	if err != nil {
+		log.Fatalf("cats: %v", err)
+	}
+	if eventStore != nil {
+		eventStore.SetCats(cats)
+	}
+	log.Printf("identified cats: %v", cats.IDs())
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	defer cancelRun()
@@ -123,7 +131,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           httpapi.NewHandlerWithMedia(hub, snapshots, detections, zoneStore, eventStore, mediaStore),
+		Handler:           httpapi.NewHandlerWithCats(hub, snapshots, detections, zoneStore, eventStore, mediaStore, cats),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}

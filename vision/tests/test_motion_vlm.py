@@ -7,6 +7,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -29,6 +30,19 @@ from motion import (  # noqa: E402
 )
 from vlm import VlmResult, VlmVerifier  # noqa: E402
 from worker import HttpClient, Response, VisionWorker  # noqa: E402
+from cats import PROFILE_GREY, PROFILE_ORANGE, Cat, Cats  # noqa: E402
+
+def cats_with_photos(folder, *ids):
+    return Cats(tuple(replace(cat, photo=str(Path(folder) / f"{cat.id}.png")) for cat in TEST_CATS.cats if cat.id in ids))
+
+
+TEST_CATS = Cats(
+    (
+        Cat("luna", "Luna", PROFILE_ORANGE, "#f97316"),
+        Cat("milo", "Milo", PROFILE_GREY, "#cbd5e1"),
+    )
+)
+
 
 
 class Clock:
@@ -305,7 +319,7 @@ class FakeOpener:
 class VlmVerifierTest(unittest.TestCase):
     def verifier(self, *items, **kwargs):
         self.opener = FakeOpener(*items)
-        params = {"min_interval": 0.0, "opener": self.opener}
+        params = {"min_interval": 0.0, "opener": self.opener, "cats": TEST_CATS}
         params.update(kwargs)
         return VlmVerifier("http://vlm.local/v1", "visor-1", **params)
 
@@ -431,7 +445,9 @@ class VlmVerifierTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as refs:
             Image.new("RGB", (800, 600), (200, 120, 40)).save(Path(refs) / "luna.png")
             Image.new("RGB", (100, 100), (120, 120, 120)).save(Path(refs) / "milo.png")
-            verifier = self.verifier(completion('{"present": false, "cat": "none"}'), refs_dir=refs)
+            verifier = self.verifier(
+                completion('{"present": false, "cat": "none"}'), cats=cats_with_photos(refs, "luna", "milo")
+            )
         self.verify(verifier)
         parts = self.opener.body()["messages"][0]["content"]
         urls = [p["image_url"]["url"] for p in parts if p["type"] == "image_url"]
@@ -442,15 +458,34 @@ class VlmVerifierTest(unittest.TestCase):
         ]
         self.assertEqual(sizes, [(256, 192), (100, 100)])
 
-    def test_missing_refs_dir_or_files_are_tolerated(self):
+    def test_missing_photos_are_tolerated(self):
         with tempfile.TemporaryDirectory() as refs:
             Image.new("RGB", (50, 50)).save(Path(refs) / "luna.png")
-            partial = self.verifier(completion('{"present": false, "cat": "none"}'), refs_dir=refs)
+            partial = self.verifier(
+                completion('{"present": false, "cat": "none"}'), cats=cats_with_photos(refs, "luna", "milo")
+            )
             self.verify(partial)
             self.assertEqual(self.count_images(), 2)
-        absent = self.verifier(completion('{"present": false, "cat": "none"}'), refs_dir="/no/existe")
+        absent = self.verifier(
+            completion('{"present": false, "cat": "none"}'), cats=cats_with_photos("/no/existe", "luna", "milo")
+        )
         self.assertEqual(self.verify(absent).status, "ok")
         self.assertEqual(self.count_images(), 1)
+
+    def test_prompt_lists_configured_cats(self):
+        self.verify(self.verifier(completion('{"present": false, "cat": "none"}')))
+        prompt = self.opener.body()["messages"][0]["content"][0]["text"]
+        self.assertIn("Luna y Milo son los gatos de la casa", prompt)
+        self.assertIn('"cat": "luna"|"milo"|"gato"|"none"', prompt)
+
+    def test_without_cats_prompt_is_generic_and_names_fall_back(self):
+        verifier = self.verifier(
+            completion('{"present": true, "cat": "luna", "confidence": 0.9, "reason": "x"}'), cats=Cats()
+        )
+        self.assertEqual(self.verify(verifier).cat, "gato")
+        prompt = self.opener.body()["messages"][0]["content"][0]["text"]
+        self.assertNotIn("de la casa", prompt)
+        self.assertIn('"cat": "gato"|"none"', prompt)
 
     def count_images(self):
         parts = self.opener.body()["messages"][0]["content"]
@@ -523,7 +558,7 @@ class WorkerIntegrationTest(unittest.TestCase):
         self.client = FakeClient()
         self.clock = Clock()
         self.detector = ScriptedDetector()
-        patcher = mock.patch("worker.classify_cat", return_value=("luna", 1.0))
+        patcher = mock.patch("worker.classify_cat", return_value=(PROFILE_ORANGE, 1.0))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -533,8 +568,8 @@ class WorkerIntegrationTest(unittest.TestCase):
         return VisionWorker(
             self.client,
             self.detector,
-            CatTracker(clock=self.clock),
-            activity=ActivityEngine(clock=self.clock),
+            CatTracker(clock=self.clock, cats=TEST_CATS),
+            activity=ActivityEngine(clock=self.clock, cats=TEST_CATS),
             clock=self.clock,
             motion=tracker,
             vlm=vlm,

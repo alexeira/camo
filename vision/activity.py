@@ -5,9 +5,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from cats import Cats
 from detector import Detection
 
-IDENTIFIED_CATS = ("luna", "milo")
 FOOT_FRACTION = 0.78
 OVERLAP_MIN = 0.25
 EXIT_SECONDS = 3.0
@@ -126,7 +126,9 @@ class ActivityEngine:
         rest_cooldown_seconds: float = 1800.0,
         rest_move_threshold: float = 0.04,
         clock: Callable[[], float] = time.monotonic,
+        cats: Cats = Cats(),
     ) -> None:
+        self._identified = cats.ids
         self._dwell = dwell_seconds
         self._seen_dwell = seen_dwell_seconds
         self._cooldown = cooldown_seconds
@@ -143,13 +145,13 @@ class ActivityEngine:
         now = self._clock()
         best: dict[str, Detection] = {}
         for det in detections:
-            if det.label in IDENTIFIED_CATS and (
+            if det.label in self._identified and (
                 det.label not in best or det.confidence > best[det.label].confidence
             ):
                 best[det.label] = det
 
         events: list[ActivityEvent] = []
-        for cat in IDENTIFIED_CATS:
+        for cat in self._identified:
             if cat in best:
                 events.extend(self._process_cat(cat, cam_id, best[cat], zones, now))
         return events

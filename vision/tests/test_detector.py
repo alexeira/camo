@@ -15,8 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PIL import Image  # noqa: E402
 
+from cats import DEFAULT_COLOR, PROFILE_GREY, PROFILE_ORANGE, Cat, Cats  # noqa: E402
 from detector import (  # noqa: E402
-    CAT_COLORS,
     CatTracker,
     CropSampler,
     Detection,
@@ -26,6 +26,13 @@ from detector import (  # noqa: E402
     parse_yolo_output,
 )
 from worker import HttpClient, VisionWorker  # noqa: E402
+
+TEST_CATS = Cats(
+    (
+        Cat("luna", "Luna", PROFILE_ORANGE, "#f97316"),
+        Cat("milo", "Milo", PROFILE_GREY, "#cbd5e1"),
+    )
+)
 
 
 def make_rows(rows):
@@ -337,7 +344,7 @@ class VisionWorkerTest(unittest.TestCase):
         self.assertEqual(
             payload["boxes"],
             [{"label": "gato", "confidence": 0.87, "x1": 0.45, "y1": 0.62, "x2": 0.66,
-              "y2": 0.79, "color": CAT_COLORS["gato"], "trackId": "pieza-1"}],
+              "y2": 0.79, "color": DEFAULT_COLOR, "trackId": "pieza-1"}],
         )
 
     def test_track_id_is_stable_across_frames(self):
@@ -383,21 +390,21 @@ GREY_FUR = (105, 108, 112)
 class ClassifyCatTest(unittest.TestCase):
     def test_orange_and_white_is_luna(self):
         label, strength = classify_cat(cat_frame(ORANGE_FUR), CAT_BOX)
-        self.assertEqual(label, "luna")
+        self.assertEqual(label, PROFILE_ORANGE)
         self.assertGreater(strength, 0.0)
 
     def test_grey_and_white_is_milo(self):
         label, strength = classify_cat(cat_frame(GREY_FUR), CAT_BOX)
-        self.assertEqual(label, "milo")
+        self.assertEqual(label, PROFILE_GREY)
         self.assertGreater(strength, 0.0)
 
     def test_grey_and_white_under_warm_light_is_still_milo(self):
         frame = cat_frame(GREY_FUR, tint=(1.22, 1.0, 0.72))
-        self.assertEqual(classify_cat(frame, CAT_BOX)[0], "milo")
+        self.assertEqual(classify_cat(frame, CAT_BOX)[0], PROFILE_GREY)
 
     def test_orange_under_warm_light_is_still_luna(self):
         frame = cat_frame(ORANGE_FUR, tint=(1.15, 1.0, 0.8))
-        self.assertEqual(classify_cat(frame, CAT_BOX)[0], "luna")
+        self.assertEqual(classify_cat(frame, CAT_BOX)[0], PROFILE_ORANGE)
 
     def test_ambiguous_colors_are_generic_cat(self):
         self.assertEqual(classify_cat(cat_frame((40, 80, 160)), CAT_BOX), ("gato", 0.0))
@@ -414,7 +421,7 @@ def box(x1, y1, x2, y2, confidence=0.9):
 class CatTrackerTest(unittest.TestCase):
     def setUp(self):
         self.now = 100.0
-        self.tracker = CatTracker(1.0, clock=lambda: self.now)
+        self.tracker = CatTracker(1.0, clock=lambda: self.now, cats=TEST_CATS)
 
     def test_matches_by_iou(self):
         [first] = self.tracker.update("a", [box(0.2, 0.2, 0.5, 0.5)])
@@ -438,25 +445,25 @@ class CatTrackerTest(unittest.TestCase):
         det = [box(0.2, 0.2, 0.5, 0.5)]
         for _ in range(5):
             self.now += 0.3
-            self.tracker.update("a", det, [("milo", 1.0)])
+            self.tracker.update("a", det, [(PROFILE_GREY, 1.0)])
         self.now += 0.3
-        [out] = self.tracker.update("a", det, [("luna", 1.0)])
-        self.assertEqual((out.label, out.color), ("milo", CAT_COLORS["milo"]))
+        [out] = self.tracker.update("a", det, [(PROFILE_ORANGE, 1.0)])
+        self.assertEqual((out.label, out.color), ("milo", TEST_CATS.color("milo")))
 
     def test_identity_flips_with_sustained_evidence(self):
         det = [box(0.2, 0.2, 0.5, 0.5)]
-        self.tracker.update("a", det, [("milo", 1.0)])
+        self.tracker.update("a", det, [(PROFILE_GREY, 1.0)])
         for _ in range(6):
             self.now += 0.3
-            [out] = self.tracker.update("a", det, [("luna", 1.0)])
-        self.assertEqual((out.label, out.color), ("luna", CAT_COLORS["luna"]))
+            [out] = self.tracker.update("a", det, [(PROFILE_ORANGE, 1.0)])
+        self.assertEqual((out.label, out.color), ("luna", TEST_CATS.color("luna")))
 
     def test_no_evidence_stays_generic(self):
         [out] = self.tracker.update("a", [box(0.2, 0.2, 0.5, 0.5)], [("gato", 0.0)])
-        self.assertEqual((out.label, out.color), ("gato", CAT_COLORS["gato"]))
+        self.assertEqual((out.label, out.color), ("gato", DEFAULT_COLOR))
 
     def test_holds_last_box_then_expires(self):
-        self.tracker.update("a", [box(0.2, 0.2, 0.5, 0.5)], [("luna", 1.0)])
+        self.tracker.update("a", [box(0.2, 0.2, 0.5, 0.5)], [(PROFILE_ORANGE, 1.0)])
         self.now += 0.9
         [held] = self.tracker.update("a", [])
         self.assertEqual((held.label, held.x1), ("luna", 0.2))

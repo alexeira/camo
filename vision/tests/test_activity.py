@@ -14,6 +14,15 @@ from PIL import Image  # noqa: E402
 from activity import ActivityEngine, ActivityEvent, Zone, match_zone  # noqa: E402
 from detector import CatTracker, Detection  # noqa: E402
 from worker import HttpClient, VisionWorker  # noqa: E402
+from cats import PROFILE_GREY, PROFILE_ORANGE, Cat, Cats  # noqa: E402
+
+TEST_CATS = Cats(
+    (
+        Cat("luna", "Luna", PROFILE_ORANGE, "#f97316"),
+        Cat("milo", "Milo", PROFILE_GREY, "#cbd5e1"),
+    )
+)
+
 
 
 class Clock:
@@ -64,7 +73,7 @@ class MatchZoneTest(unittest.TestCase):
 class ActivityEngineTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock()
-        self.engine = ActivityEngine(clock=self.clock)
+        self.engine = ActivityEngine(clock=self.clock, cats=TEST_CATS)
 
     def run_for(self, cam, detections, zones, seconds, step=0.5):
         out = []
@@ -156,7 +165,7 @@ class ActivityEngineTest(unittest.TestCase):
         self.assertEqual(self.engine.process("pieza", [cat()], [FOOD]), [])
 
     def test_seen_event_is_emitted_when_zone_dwell_is_on_cooldown(self):
-        self.engine = ActivityEngine(cooldown_seconds=1000.0, clock=self.clock)
+        self.engine = ActivityEngine(cooldown_seconds=1000.0, clock=self.clock, cats=TEST_CATS)
         self.run_for("pieza", [cat()], [FOOD], 3)
         self.clock.advance(301)
         events = self.run_for("pieza", [cat()], [FOOD], 3)
@@ -270,7 +279,7 @@ class WorkerActivityTest(unittest.TestCase):
         self.server = FakeActivityServer()
         self.addCleanup(self.server.close)
         self.clock = Clock()
-        patcher = mock.patch("worker.classify_cat", return_value=("luna", 1.0))
+        patcher = mock.patch("worker.classify_cat", return_value=(PROFILE_ORANGE, 1.0))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.worker = self.make_worker(15.0)
@@ -279,8 +288,8 @@ class WorkerActivityTest(unittest.TestCase):
         return VisionWorker(
             HttpClient(self.server.url),
             FakeImageDetector(),
-            CatTracker(clock=self.clock),
-            activity=ActivityEngine(clock=self.clock),
+            CatTracker(clock=self.clock, cats=TEST_CATS),
+            activity=ActivityEngine(clock=self.clock, cats=TEST_CATS),
             zones_refresh_seconds=zones_refresh_seconds,
             clock=self.clock,
         )

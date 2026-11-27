@@ -12,6 +12,8 @@ from typing import Callable
 import numpy as np
 from PIL import Image
 
+from cats import DEFAULT_COLOR, GENERIC, PROFILE_GREY, PROFILE_ORANGE, Cats
+
 log = logging.getLogger("camo-vision")
 
 NUM_FEATURES = 84
@@ -19,7 +21,6 @@ COCO_CAT = 15
 COCO_DOG = 16
 COCO_PET_CLASSES = (COCO_CAT, COCO_DOG)
 PAD_COLOR = 114
-CAT_COLORS = {"luna": "#f97316", "milo": "#cbd5e1", "gato": "#e2e8f0"}
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class Detection:
     y1: float
     x2: float
     y2: float
-    color: str = CAT_COLORS["gato"]
+    color: str = DEFAULT_COLOR
     track_id: str = ""
 
     def to_dict(self) -> dict:
@@ -89,8 +90,8 @@ def parse_yolo_output(
     class_id: int | None = None,
     conf_threshold: float = 0.25,
     iou_threshold: float = 0.45,
-    label: str = "gato",
-    color: str = CAT_COLORS["gato"],
+    label: str = GENERIC,
+    color: str = DEFAULT_COLOR,
 ) -> list[Detection]:
     preds = np.squeeze(np.asarray(output, dtype=np.float32), axis=0) if output.ndim == 3 else np.asarray(output, dtype=np.float32)
     if preds.ndim != 2:
@@ -143,8 +144,8 @@ class CatDetector:
         conf_threshold: float = 0.25,
         iou_threshold: float = 0.45,
         num_threads: int = 2,
-        label: str = "gato",
-        color: str = CAT_COLORS["gato"],
+        label: str = GENERIC,
+        color: str = DEFAULT_COLOR,
     ) -> None:
         import onnxruntime as ort
 
@@ -254,7 +255,7 @@ def classify_cat(
     x1, x2 = int(round(box.x1 * img_w)), int(round(box.x2 * img_w))
     y1, y2 = int(round(box.y1 * img_h)), int(round(box.y2 * img_h))
     if x2 - x1 < MIN_CROP_SIDE or y2 - y1 < MIN_CROP_SIDE:
-        return "gato", 0.0
+        return GENERIC, 0.0
 
     crop = image_rgb[y1:y2, x1:x2].astype(np.float32)
     crop_h, crop_w = crop.shape[:2]
@@ -263,7 +264,7 @@ def classify_cat(
     ny = (ys + 0.5) / crop_h - 0.5
     inside = (nx / INTERIOR_RADIUS) ** 2 + (ny / INTERIOR_RADIUS) ** 2 <= 1.0
     if not inside.any():
-        return "gato", 0.0
+        return GENERIC, 0.0
 
     balanced = np.clip(crop[inside] * _white_balance_gains(image_rgb), 0.0, 255.0)
     hue, sat, val = _rgb_to_hue_sat_val(balanced)
@@ -283,10 +284,10 @@ def classify_cat(
     p90_rb = float(np.percentile(r - b, 90))
 
     if orange_ratio >= orange_threshold and p90_rb >= 24.0:
-        return "luna", min(1.0, orange_ratio / 0.15)
+        return PROFILE_ORANGE, min(1.0, orange_ratio / 0.15)
     if orange_ratio <= 0.035 and grey_ratio >= grey_threshold:
-        return "milo", min(1.0, grey_ratio / 0.50)
-    return "gato", 0.0
+        return PROFILE_GREY, min(1.0, grey_ratio / 0.50)
+    return GENERIC, 0.0
 
 
 IOU_MATCH_MIN = 0.15
@@ -303,15 +304,18 @@ class _Track:
     last_seen: float
     identity_score: float = 0.0
 
-    def label(self) -> str:
+    def label(self, cats: Cats) -> str:
         if self.identity_score >= IDENTITY_THRESHOLD:
-            return "luna"
-        if self.identity_score <= -IDENTITY_THRESHOLD:
-            return "milo"
-        return "gato"
+            profile = PROFILE_ORANGE
+        elif self.identity_score <= -IDENTITY_THRESHOLD:
+            profile = PROFILE_GREY
+        else:
+            return GENERIC
+        cat = cats.for_profile(profile)
+        return cat.id if cat else GENERIC
 
-    def detection(self) -> Detection:
-        label = self.label()
+    def detection(self, cats: Cats) -> Detection:
+        label = self.label(cats)
         return Detection(
             label,
             self.box.confidence,
@@ -319,7 +323,7 @@ class _Track:
             self.box.y1,
             self.box.x2,
             self.box.y2,
-            color=CAT_COLORS[label],
+            color=cats.color(label),
             track_id=self.track_id,
         )
 
@@ -333,8 +337,14 @@ def _box_iou(a: Detection, b: Detection) -> float:
 
 
 class CatTracker:
-    def __init__(self, hold_seconds: float = 1.0, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        hold_seconds: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+        cats: Cats = Cats(),
+    ) -> None:
         self._hold_seconds = hold_seconds
+        self._cats = cats
         self._clock = clock
         self._tracks: dict[str, list[_Track]] = {}
         self._next_seq: dict[str, int] = {}
@@ -347,7 +357,7 @@ class CatTracker:
         observations: list[tuple[str, float]] | None = None,
     ) -> list[Detection]:
         now = self._clock()
-        observed = observations if observations is not None else [("gato", 0.0)] * len(detections)
+        observed = observations if observations is not None else [(GENERIC, 0.0)] * len(detections)
         tracks = self._tracks.setdefault(cam_id, [])
 
         pairs = []
@@ -378,8 +388,8 @@ class CatTracker:
                 self._next_seq[cam_id] = seq
                 track = _Track(f"{cam_id}-{seq}", det, now)
                 tracks.append(track)
-            label, strength = observed[d_idx]
-            evidence = strength if label == "luna" else -strength if label == "milo" else 0.0
+            profile, strength = observed[d_idx]
+            evidence = strength if profile == PROFILE_ORANGE else -strength if profile == PROFILE_GREY else 0.0
             track.identity_score = max(
                 -IDENTITY_LIMIT, min(IDENTITY_LIMIT, track.identity_score * IDENTITY_DECAY + evidence)
             )
@@ -390,7 +400,7 @@ class CatTracker:
         if not tracks:
             self._tracks.pop(cam_id, None)
         self.fresh_track_ids = fresh
-        return [t.detection() for t in tracks]
+        return [t.detection(self._cats) for t in tracks]
 
     def prune(self, active_ids) -> None:
         active = set(active_ids)

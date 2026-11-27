@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +52,7 @@ func TestHTTPHandlers(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "CameraTile") {
 			t.Fatalf("unexpected /view response: %d", rec.Code)
 		}
-		for _, want := range []string{"audio-btn", "hasAudio", "setMuted", "call-btn", "canCallVideo", "call-pip", "det-overlay", "ia-btn", "camo.showDetections", "/api/detections", "activity-panel", "/api/events", "/api/zones", "zone-overlay", "ac-avatar", "/assets/milo.png"} {
+		for _, want := range []string{"audio-btn", "hasAudio", "setMuted", "call-btn", "canCallVideo", "call-pip", "det-overlay", "ia-btn", "camo.showDetections", "/api/detections", "activity-panel", "/api/events", "/api/zones", "zone-overlay", "ac-avatar", "/api/cats"} {
 			if !strings.Contains(rec.Body.String(), want) {
 				t.Fatalf("/view missing %q", want)
 			}
@@ -313,16 +315,50 @@ func TestActivityEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := httpapi.NewHandlerWithActivity(hub, nil, nil, zones, events)
+	photo := filepath.Join(t.TempDir(), "luna.png")
+	if err := os.WriteFile(photo, []byte("\x89PNG\r\n\x1a\nfake"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cats, err := vision.NewCatRegistry([]vision.Cat{
+		{ID: "luna", Name: "Luna", Profile: vision.ProfileOrange, Color: "#f97316", Photo: photo},
+		{ID: "milo", Name: "Milo", Profile: vision.ProfileGrey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events.SetCats(cats)
+	h := httpapi.NewHandlerWithCats(hub, nil, nil, zones, events, nil, cats)
 
-	t.Run("assets", func(t *testing.T) {
-		for _, name := range []string{"milo", "luna"} {
-			rec := do(h, http.MethodGet, "/assets/"+name+".png", "")
-			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" ||
-				rec.Header().Get("Cache-Control") != "public, max-age=86400" ||
-				!bytes.HasPrefix(rec.Body.Bytes(), []byte("\x89PNG")) {
-				t.Fatalf("%s: %d %v", name, rec.Code, rec.Header())
+	t.Run("cats", func(t *testing.T) {
+		rec := do(h, http.MethodGet, "/api/cats", "")
+		var out struct {
+			Cats []map[string]string `json:"cats"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Cats) != 2 {
+			t.Fatalf("list: %d %s", rec.Code, rec.Body)
+		}
+		if out.Cats[0]["avatar"] != "/api/cats/luna/photo" || out.Cats[0]["name"] != "Luna" || out.Cats[1]["avatar"] != "" {
+			t.Fatalf("views: %+v", out.Cats)
+		}
+		if strings.Contains(rec.Body.String(), photo) {
+			t.Fatal("photo path leaked in /api/cats")
+		}
+		rec = do(h, http.MethodGet, "/api/cats/luna/photo", "")
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" ||
+			!bytes.HasPrefix(rec.Body.Bytes(), []byte("\x89PNG")) {
+			t.Fatalf("photo: %d %v", rec.Code, rec.Header())
+		}
+		for _, target := range []string{"/api/cats/milo/photo", "/api/cats/nadie/photo"} {
+			if rec := do(h, http.MethodGet, target, ""); rec.Code != http.StatusNotFound {
+				t.Fatalf("%s: expected 404, got %d", target, rec.Code)
 			}
+		}
+	})
+
+	t.Run("cats empty without config", func(t *testing.T) {
+		rec := do(httpapi.NewHandler(hub), http.MethodGet, "/api/cats", "")
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"cats":[]}` {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
 	})
 

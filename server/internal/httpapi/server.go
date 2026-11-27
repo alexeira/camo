@@ -55,6 +55,25 @@ func NewHandlerWithMedia(
 	events *vision.EventStore,
 	media *vision.MediaStore,
 ) http.Handler {
+	return NewHandlerWithCats(hub, snapshots, detections, zones, events, media, nil)
+}
+
+type catView struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Color  string `json:"color,omitempty"`
+	Avatar string `json:"avatar,omitempty"`
+}
+
+func NewHandlerWithCats(
+	hub *relay.Hub,
+	snapshots SnapshotProvider,
+	detections *vision.DetectionStore,
+	zones *vision.ZoneStore,
+	events *vision.EventStore,
+	media *vision.MediaStore,
+	cats *vision.CatRegistry,
+) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -67,8 +86,28 @@ func NewHandlerWithMedia(
 		_, _ = w.Write(web.ViewHTML)
 	})
 
-	mux.HandleFunc("GET /assets/milo.png", pngHandler(web.MiloPNG))
-	mux.HandleFunc("GET /assets/luna.png", pngHandler(web.LunaPNG))
+	mux.HandleFunc("GET /api/cats", func(w http.ResponseWriter, _ *http.Request) {
+		list := make([]catView, 0, len(cats.IDs()))
+		for _, c := range cats.List() {
+			view := catView{ID: c.ID, Name: c.Name, Color: c.Color}
+			if c.Photo != "" {
+				view.Avatar = "/api/cats/" + c.ID + "/photo"
+			}
+			list = append(list, view)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"cats": list})
+	})
+
+	mux.HandleFunc("GET /api/cats/{id}/photo", func(w http.ResponseWriter, r *http.Request) {
+		c, ok := cats.Get(r.PathValue("id"))
+		if !ok || c.Photo == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		http.ServeFile(w, r, c.Photo)
+	})
 
 	mux.HandleFunc("GET /camera", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -325,14 +364,6 @@ func NewHandlerWithMedia(
 	})
 
 	return withCORS(mux)
-}
-
-func pngHandler(data []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "image/png")
-		w.Header().Set("Cache-Control", "public, max-age=86400")
-		_, _ = w.Write(data)
-	}
 }
 
 func withCORS(next http.Handler) http.Handler {

@@ -10,12 +10,25 @@ import (
 	"time"
 )
 
+func testCats(t *testing.T) *CatRegistry {
+	t.Helper()
+	r, err := NewCatRegistry([]Cat{
+		{ID: "luna", Name: "Luna", Profile: ProfileOrange},
+		{ID: "milo", Name: "Milo", Profile: ProfileGrey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func newTestEventStore(t *testing.T, path string, max int) (*EventStore, *time.Time) {
 	t.Helper()
 	s, err := NewEventStore(path, max)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.SetCats(testCats(t))
 	clock := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 	s.now = func() time.Time {
 		clock = clock.Add(time.Second)
@@ -103,6 +116,7 @@ func TestEventStorePersistsAndReloadsIgnoringCorruptLines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reloaded.SetCats(testCats(t))
 	got, seen := reloaded.List("", 10)
 	if len(got) != 2 || got[0].Text != "tres" || got[1].Text != "dos" {
 		t.Fatalf("reloaded: %+v", got)
@@ -162,5 +176,19 @@ func TestEventStoreSanitizesMediaURLsAndPersists(t *testing.T) {
 	last := got[len(got)-1]
 	if last.ImageURL != "/api/media/1_a_ab.webp" || last.CompareURL != "/api/media/2_b_cd.webp" {
 		t.Fatalf("not persisted: %+v", last)
+	}
+}
+
+func TestEventStoreWithoutCatsStoresGenericCat(t *testing.T) {
+	s, err := NewEventStore("", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, err := s.Add(Event{Cat: "luna", Text: "x"})
+	if err != nil || ev.Cat != catGeneric {
+		t.Fatalf("event: %+v %v", ev, err)
+	}
+	if _, seen := s.List("", 10); len(seen) != 0 {
+		t.Fatalf("lastSeen without cats: %+v", seen)
 	}
 }
