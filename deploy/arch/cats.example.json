@@ -1,0 +1,6 @@
+{
+  "cats": [
+    { "id": "luna", "name": "Luna", "profile": "orange", "color": "#f97316", "photo": "/var/lib/camo/cats/luna.png" },
+    { "id": "milo", "name": "Milo", "profile": "grey", "color": "#64748b", "photo": "/var/lib/camo/cats/milo.png" }
+  ]
+}

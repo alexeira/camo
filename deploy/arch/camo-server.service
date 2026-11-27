@@ -25,8 +25,10 @@ Environment=CAMO_SNAPSHOT_FPS=2.5
 Environment=CAMO_ZONES_PATH=/var/lib/camo/zones.json
 Environment=CAMO_EVENTS_PATH=/var/lib/camo/events.jsonl
 Environment=CAMO_MEDIA_DIR=/var/lib/camo/media
+Environment=CAMO_CATS_PATH=/etc/camo/cats.json
 Environment=CAMO_MEDIA_MAX_AGE=48h
 Environment=CAMO_MEDIA_MAX_MB=300
+EnvironmentFile=-/etc/camo/server.env
 ExecStart=/usr/local/bin/camo-server
 Restart=always
 RestartSec=3
