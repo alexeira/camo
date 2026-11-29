@@ -22,15 +22,16 @@ const (
 )
 
 type Zone struct {
-	ID       string  `json:"id"`
-	CameraID string  `json:"cameraId"`
-	Name     string  `json:"name"`
-	Action   string  `json:"action"`
-	X1       float64 `json:"x1"`
-	Y1       float64 `json:"y1"`
-	X2       float64 `json:"x2"`
-	Y2       float64 `json:"y2"`
-	Color    string  `json:"color,omitempty"`
+	ID         string  `json:"id"`
+	CameraID   string  `json:"cameraId"`
+	Name       string  `json:"name"`
+	Action     string  `json:"action"`
+	ExitAction string  `json:"exitAction,omitempty"`
+	X1         float64 `json:"x1"`
+	Y1         float64 `json:"y1"`
+	X2         float64 `json:"x2"`
+	Y2         float64 `json:"y2"`
+	Color      string  `json:"color,omitempty"`
 }
 
 type ZoneStore struct {
@@ -156,6 +157,7 @@ func sanitizeZones(cameraID string, zones []Zone) []Zone {
 		z.CameraID = cameraID
 		z.Name = truncateRunes(strings.TrimSpace(z.Name), maxZoneNameRunes)
 		z.Action = truncateRunes(strings.TrimSpace(z.Action), maxZoneActionRune)
+		z.ExitAction = truncateRunes(strings.TrimSpace(z.ExitAction), maxZoneActionRune)
 		z.Color = truncateRunes(strings.TrimSpace(z.Color), maxZoneColorRunes)
 		z.ID = strings.TrimSpace(z.ID)
 		if z.ID == "" || seen[z.ID] {

@@ -236,6 +236,18 @@ class ZoneMotionTrackerTest(unittest.TestCase):
         self.assertIsNone(self.feed(tracker, self.base, 0))
         self.assertIsNotNone(self.feed(tracker, self.base, 3.0))
 
+    def test_default_cooldown_allows_exit_after_twenty_seconds(self):
+        tracker = self.tracker(baseline_refresh_seconds=10_000)
+        self.feed(tracker, self.base, 0)
+        self.feed(tracker, self.changed, 1.0)
+        self.assertIsNone(self.feed(tracker, self.changed, 1.0))
+        self.assertIsNotNone(self.feed(tracker, self.changed, 1.6))
+        self.assertIsNone(self.feed(tracker, self.base, 1.0))
+        self.assertIsNone(self.feed(tracker, self.base, 15.0))
+        self.assertIsNone(self.feed(tracker, self.base, 1.0))
+        self.assertIsNone(self.feed(tracker, self.base, 3.0))
+        self.assertIsNotNone(self.feed(tracker, self.base, 3.0))
+
     def test_recent_yolo_detection_suppresses_zone(self):
         tracker = self.tracker(baseline_refresh_seconds=10_000)
         self.feed(tracker, self.base, 0)
@@ -330,7 +342,24 @@ class VlmVerifierTest(unittest.TestCase):
         verifier = self.verifier(
             completion('{"present": true, "cat": "luna", "confidence": 0.93, "reason": "naranja"}')
         )
-        self.assertEqual(self.verify(verifier), VlmResult("ok", "luna", True, 0.93, "naranja"))
+        self.assertEqual(
+            self.verify(verifier), VlmResult("ok", "luna", True, 0.93, "naranja", "entered")
+        )
+
+    def test_left_transition_is_reported(self):
+        text = '{"transition": "left", "cat": "luna", "confidence": 0.8, "reason": "se fue"}'
+        result = self.verify(self.verifier(completion(text)))
+        self.assertEqual((result.transition, result.present, result.cat), ("left", False, "luna"))
+
+    def test_entered_transition_with_none_cat_stays_none(self):
+        text = '{"transition": "entered", "cat": "none", "confidence": 0.7, "reason": "x"}'
+        result = self.verify(self.verifier(completion(text)))
+        self.assertEqual((result.transition, result.cat), ("entered", "none"))
+
+    def test_prompt_requests_transition(self):
+        self.verify(self.verifier(completion('{"transition": "none", "cat": "none"}')))
+        prompt = self.opener.body()["messages"][0]["content"][0]["text"]
+        self.assertIn('"transition": "entered"|"left"|"none"', prompt)
 
     def test_fenced_json_response(self):
         text = 'Claro:\n```json\n{"present": true, "cat": "milo", "confidence": 0.8, "reason": "gris"}\n```'
@@ -501,7 +530,7 @@ class FakeClient:
         self.detections = []
         self.zones = [
             {"id": "food", "cameraId": "pieza", "name": "Comida", "action": "Fue a comer.",
-             "x1": 0.2, "y1": 0.2, "x2": 0.8, "y2": 0.9}
+             "exitAction": "Se bajó del refri.", "x1": 0.2, "y1": 0.2, "x2": 0.8, "y2": 0.9}
         ]
         self.media_status = 201
 
@@ -549,8 +578,10 @@ class FakeVlm:
         return self.result
 
 
-def ok_result(cat="milo", present=True, confidence=0.88):
-    return VlmResult("ok", cat, present, confidence, "razón")
+def ok_result(cat="milo", present=True, confidence=0.88, transition=None):
+    if transition is None:
+        transition = "entered" if present else "none"
+    return VlmResult("ok", cat, present, confidence, "razón", transition)
 
 
 class WorkerIntegrationTest(unittest.TestCase):
@@ -658,6 +689,28 @@ class WorkerIntegrationTest(unittest.TestCase):
         )
         self.assertTrue(event["imageUrl"].startswith("/api/media/pieza_milo"))
         self.assertIn("_compare", event["compareUrl"])
+
+    def test_vlm_left_posts_exit_event(self):
+        vlm = FakeVlm(ok_result("milo", present=False, transition="left", confidence=0.8))
+        worker = self.make_worker(vlm=vlm)
+        self.motion_scenario(worker)
+        [event] = self.client.events
+        self.assertEqual(
+            {k: event[k] for k in ("cat", "cameraId", "kind", "text", "zone", "confidence")},
+            {"cat": "milo", "cameraId": "pieza", "kind": "vlm_zone_exit",
+             "text": "Se bajó del refri.", "zone": "Comida", "confidence": 0.8},
+        )
+        self.assertIn("imageUrl", event)
+        self.assertIn("compareUrl", event)
+
+    def test_vlm_left_without_exit_action_is_discarded(self):
+        self.client.zones[0].pop("exitAction")
+        vlm = FakeVlm(ok_result("milo", present=False, transition="left"))
+        worker = self.make_worker(vlm=vlm)
+        self.motion_scenario(worker)
+        self.assertEqual(len(vlm.calls), 1)
+        self.assertEqual(self.client.events, [])
+        self.assertEqual(self.client.media, [])
 
     def test_vlm_none_suppresses_false_positive(self):
         vlm = FakeVlm(ok_result("none", present=False, confidence=0.9))

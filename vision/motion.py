@@ -191,7 +191,7 @@ class ZoneMotionTracker:
     def __init__(
         self,
         settle_seconds: float = 2.5,
-        cooldown_seconds: float = 180.0,
+        cooldown_seconds: float = 20.0,
         yolo_suppress_seconds: float = 15.0,
         baseline_refresh_seconds: float = 120.0,
         pixel_diff_threshold: float = 22.0,

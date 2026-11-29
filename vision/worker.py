@@ -253,7 +253,28 @@ class VisionWorker:
         if self._vlm is not None:
             result = self._vlm.verify_zone_change(change.camera_id, zone, compare)
             if result.status == "ok":
-                if not result.present or result.cat == "none":
+                if result.transition == "left":
+                    if not zone.exit_action:
+                        log.info(
+                            "salida de %s descartada: sin frase de salida (%s)",
+                            zone.name,
+                            result.reason,
+                        )
+                        return
+                    self._post_zone_event(
+                        change,
+                        compare,
+                        ActivityEvent(
+                            result.cat,
+                            change.camera_id,
+                            "vlm_zone_exit",
+                            zone.exit_action,
+                            zone.name,
+                            result.confidence,
+                        ),
+                    )
+                    return
+                if result.transition != "entered" or result.cat == "none":
                     log.info("movimiento en %s descartado por VLM: %s", zone.name, result.reason)
                     return
                 self._post_zone_event(

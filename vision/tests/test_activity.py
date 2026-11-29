@@ -43,6 +43,10 @@ def cat(label="luna", x1=0.40, y1=0.40, x2=0.60, y2=0.80, confidence=0.9):
 FOOD = Zone("food", "pieza", "Comida", "Fue a comer.", 0.30, 0.50, 0.70, 0.90)
 BED = Zone("bed", "pieza", "Cama", "Se subió a la cama.", 0.0, 0.0, 0.25, 0.30)
 PLAIN = Zone("plain", "pieza", "Patio", "", 0.30, 0.50, 0.70, 0.90)
+FRIDGE = Zone(
+    "fridge", "pieza", "Refri", "Se subió al refri.", 0.30, 0.50, 0.70, 0.90, "Se bajó del refri."
+)
+FAR = cat(x1=0.05, y1=0.05, x2=0.20, y2=0.28)
 
 
 class MatchZoneTest(unittest.TestCase):
@@ -95,6 +99,25 @@ class ActivityEngineTest(unittest.TestCase):
     def test_zone_without_action_uses_name(self):
         events = self.run_for("pieza", [cat()], [PLAIN], 3)
         self.assertEqual(events[0].text, "Está en Patio.")
+
+    def test_zone_exit_emits_exit_action(self):
+        self.run_for("pieza", [cat()], [FRIDGE], 3)
+        events = self.run_for("pieza", [FAR], [FRIDGE], 4)
+        self.assertEqual(self.texts(events), [("luna", "zone_exit", "Se bajó del refri.")])
+        self.assertEqual(events[0].zone, "Refri")
+
+    def test_zone_without_exit_action_emits_no_exit_event(self):
+        self.run_for("pieza", [cat()], [FOOD], 3)
+        self.assertEqual(self.run_for("pieza", [FAR], [FOOD], 5), [])
+
+    def test_exit_cooldown_does_not_block_entry(self):
+        self.engine = ActivityEngine(cooldown_seconds=4.0, clock=self.clock, cats=TEST_CATS)
+        zones = [FRIDGE]
+        self.run_for("pieza", [cat()], zones, 3)
+        exits = self.run_for("pieza", [FAR], zones, 4)
+        self.assertEqual([e.kind for e in exits], ["zone_exit"])
+        again = self.run_for("pieza", [cat()], zones, 3)
+        self.assertEqual([e.kind for e in again], ["zone"])
 
     def test_no_event_before_dwell(self):
         self.assertEqual(self.run_for("pieza", [cat()], [FOOD], 1.0), [])
@@ -192,6 +215,24 @@ class ActivityEngineTest(unittest.TestCase):
     def test_rest_cooldown_limits_repeats(self):
         events = self.run_for("pieza", [cat()], [], 1500, step=2.0)
         self.assertEqual(sum(e.kind == "resting" for e in events), 1)
+
+
+class ZoneDictTest(unittest.TestCase):
+    def test_exit_action_round_trips(self):
+        zone = Zone.from_dict(
+            {"id": "z", "cameraId": "pieza", "name": "Refri", "action": "sube",
+             "exitAction": "baja", "x1": 0, "y1": 0, "x2": 1, "y2": 1}
+        )
+        self.assertEqual(zone.exit_action, "baja")
+        self.assertEqual(zone.to_dict()["exitAction"], "baja")
+
+    def test_missing_exit_action_is_empty_and_omitted(self):
+        zone = Zone.from_dict(
+            {"id": "z", "cameraId": "pieza", "name": "Refri", "action": "sube",
+             "x1": 0, "y1": 0, "x2": 1, "y2": 1}
+        )
+        self.assertEqual(zone.exit_action, "")
+        self.assertNotIn("exitAction", zone.to_dict())
 
 
 class ActivityEventTest(unittest.TestCase):

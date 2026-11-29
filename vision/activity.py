@@ -25,6 +25,7 @@ class Zone:
     y1: float
     x2: float
     y2: float
+    exit_action: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> Zone:
@@ -37,7 +38,23 @@ class Zone:
             y1=float(data["y1"]),
             x2=float(data["x2"]),
             y2=float(data["y2"]),
+            exit_action=str(data.get("exitAction", "")),
         )
+
+    def to_dict(self) -> dict:
+        data = {
+            "id": self.id,
+            "cameraId": self.camera_id,
+            "name": self.name,
+            "action": self.action,
+            "x1": self.x1,
+            "y1": self.y1,
+            "x2": self.x2,
+            "y2": self.y2,
+        }
+        if self.exit_action:
+            data["exitAction"] = self.exit_action
+        return data
 
     def area(self) -> float:
         return (self.x2 - self.x1) * (self.y2 - self.y1)
@@ -108,6 +125,7 @@ class _CatState:
     still_anchor: tuple[float, float] | None = None
     still_since: float = 0.0
     cooldowns: dict[str, float] = field(default_factory=dict)
+    exit_cooldowns: dict[str, float] = field(default_factory=dict)
 
     def reset_zone_tracking(self) -> None:
         self.active_zone = None
@@ -181,9 +199,9 @@ class ActivityEngine:
                 st.still_anchor = None
 
         zone = match_zone(det, zones)
-        zone_event = self._track_zone(cat, cam_id, det, zone, st, now)
-        if zone_event is not None:
-            events.append(zone_event)
+        zone_events = self._track_zone(cat, cam_id, det, zone, zones, st, now)
+        if zone_events:
+            events.extend(zone_events)
             if st.pending_cam == cam_id:
                 st.last_camera, st.pending_cam = cam_id, None
 
@@ -215,38 +233,74 @@ class ActivityEngine:
         return ActivityEvent(cat, cam_id, st.pending_cam_kind, text, confidence=det.confidence)
 
     def _track_zone(
-        self, cat: str, cam_id: str, det: Detection, zone: Zone | None, st: _CatState, now: float
-    ) -> ActivityEvent | None:
+        self,
+        cat: str,
+        cam_id: str,
+        det: Detection,
+        zone: Zone | None,
+        zones: list[Zone],
+        st: _CatState,
+        now: float,
+    ) -> list[ActivityEvent]:
         if zone is None:
             st.pending_zone = None
-            self._track_exit(st, now)
-            return None
+            return self._track_exit(cat, cam_id, det, zones, st, now)
         if zone.id == st.active_zone:
             st.outside_since = None
             st.pending_zone = None
-            return None
+            return []
+        events: list[ActivityEvent] = []
         if st.active_zone is not None:
-            self._track_exit(st, now)
+            events.extend(self._track_exit(cat, cam_id, det, zones, st, now))
         if st.pending_zone != zone.id:
             st.pending_zone, st.pending_since = zone.id, now
         if now - st.pending_since < self._dwell:
-            return None
+            return events
 
         st.active_zone, st.outside_since, st.pending_zone = zone.id, None, None
         if st.cooldowns.get(zone.id, -math.inf) > now:
-            return None
+            return events
         st.cooldowns[zone.id] = now + self._cooldown
         text = zone.action or f"Está en {zone.name}."
-        return ActivityEvent(cat, cam_id, "zone", text, zone=zone.name, confidence=det.confidence)
+        events.append(
+            ActivityEvent(cat, cam_id, "zone", text, zone=zone.name, confidence=det.confidence)
+        )
+        return events
 
-    @staticmethod
-    def _track_exit(st: _CatState, now: float) -> None:
+    def _track_exit(
+        self,
+        cat: str,
+        cam_id: str,
+        det: Detection,
+        zones: list[Zone],
+        st: _CatState,
+        now: float,
+    ) -> list[ActivityEvent]:
         if st.active_zone is None:
-            return
+            return []
         if st.outside_since is None:
             st.outside_since = now
-        elif now - st.outside_since >= EXIT_SECONDS:
-            st.active_zone, st.outside_since = None, None
+            return []
+        if now - st.outside_since < EXIT_SECONDS:
+            return []
+        zone_id = st.active_zone
+        st.active_zone, st.outside_since = None, None
+        zone = next((z for z in zones if z.id == zone_id), None)
+        if zone is None or not zone.exit_action:
+            return []
+        if st.exit_cooldowns.get(zone_id, -math.inf) > now:
+            return []
+        st.exit_cooldowns[zone_id] = now + self._cooldown
+        return [
+            ActivityEvent(
+                cat,
+                cam_id,
+                "zone_exit",
+                zone.exit_action,
+                zone=zone.name,
+                confidence=det.confidence,
+            )
+        ]
 
     def _track_rest(
         self, cat: str, cam_id: str, det: Detection, zone: Zone | None, st: _CatState, now: float
