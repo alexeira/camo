@@ -14,9 +14,9 @@ func TestZoneStoreReplaceCameraSanitizes(t *testing.T) {
 	}
 	long := strings.Repeat("ñ", 200)
 	in := []Zone{
-		{Name: " Comida ", Action: " Fue a comer. ", X1: -0.5, Y1: 0.1, X2: 2, Y2: 0.9},
+		{Name: " Comida ", Action: " Fue a comer. ", ExitAction: " Se bajó del refri. ", X1: -0.5, Y1: 0.1, X2: 2, Y2: 0.9},
 		{Name: "degenerada", X1: 0.5, Y1: 0.1, X2: 0.5, Y2: 0.9},
-		{ID: "z2", Name: long, Action: long, X1: 0.1, Y1: 0.1, X2: 0.2, Y2: 0.2},
+		{ID: "z2", Name: long, Action: long, ExitAction: long, X1: 0.1, Y1: 0.1, X2: 0.2, Y2: 0.2},
 	}
 	got, err := s.ReplaceCamera("Pieza Uno", in)
 	if err != nil {
@@ -29,6 +29,9 @@ func TestZoneStoreReplaceCameraSanitizes(t *testing.T) {
 	if first.CameraID != "pieza-uno" || first.Name != "Comida" || first.Action != "Fue a comer." || first.ID == "" {
 		t.Fatalf("unexpected first zone: %+v", first)
 	}
+	if first.ExitAction != "Se bajó del refri." {
+		t.Fatalf("exit action not trimmed: %+v", first)
+	}
 	if first.X1 != 0 || first.X2 != 1 {
 		t.Fatalf("coords not clamped: %+v", first)
 	}
@@ -37,6 +40,9 @@ func TestZoneStoreReplaceCameraSanitizes(t *testing.T) {
 	}
 	if n := len([]rune(got[1].Action)); n != 120 {
 		t.Fatalf("action runes = %d", n)
+	}
+	if n := len([]rune(got[1].ExitAction)); n != 120 {
+		t.Fatalf("exit action runes = %d", n)
 	}
 	if got[1].ID != "z2" {
 		t.Fatalf("kept ID lost: %+v", got[1])
@@ -109,6 +115,38 @@ func TestZoneStorePersistsAtomically(t *testing.T) {
 	got := reloaded.List("pieza")
 	if len(got) != 1 || got[0].Name != "Cama" || got[0].Action != "Se subió a la cama." {
 		t.Fatalf("reloaded zones: %+v", got)
+	}
+}
+
+func TestZoneStorePersistsExitAction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "zones.json")
+	s, err := NewZoneStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := []Zone{{
+		Name:       "Refri",
+		Action:     "Se subió al refri.",
+		ExitAction: " Se bajó del refri. ",
+		X1:         0.1, Y1: 0.1, X2: 0.5, Y2: 0.5,
+	}}
+	if _, err := s.ReplaceCamera("pieza", in); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewZoneStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.List("pieza")
+	if len(got) != 1 || got[0].ExitAction != "Se bajó del refri." {
+		t.Fatalf("reloaded zones: %+v", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"exitAction": "Se bajó del refri."`) {
+		t.Fatalf("exitAction missing from stored JSON: %s", data)
 	}
 }
 

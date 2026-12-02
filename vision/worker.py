@@ -10,8 +10,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 
-from activity import ActivityEngine, ActivityEvent, Zone, match_zone
+from activity import ActivityEngine, ActivityEvent, Zone, ZoneOccupancy, match_zone
 from cats import Cats, load_cats
 from detector import CatDetector, CatTracker, CropSampler, classify_cat, decode_jpeg
 from motion import (
@@ -97,6 +98,7 @@ class VisionWorker:
         webp_quality: int = 75,
         async_vlm: bool = True,
         fallback_motion_events: bool = True,
+        occupancy: ZoneOccupancy | None = None,
     ) -> None:
         self._client = client
         self._detector = detector
@@ -116,6 +118,8 @@ class VisionWorker:
         self._webp_quality = webp_quality
         self._async_vlm = async_vlm
         self._fallback_motion_events = fallback_motion_events
+        self._occupancy = occupancy if occupancy is not None else ZoneOccupancy()
+        self._occupancy_restored = False
         self._vlm_lock = threading.Lock()
         self._vlm_thread: threading.Thread | None = None
 
@@ -135,6 +139,8 @@ class VisionWorker:
             self._set_server_state(False, f"status HTTP {status.status}")
             return
         self._set_server_state(True)
+        if not self._occupancy_restored:
+            self._restore_occupancy()
 
         try:
             cameras = json.loads(status.body).get("cameras") or []
@@ -158,6 +164,19 @@ class VisionWorker:
             except OSError as err:
                 self._set_server_state(False, err)
                 return
+
+    def _restore_occupancy(self) -> None:
+        self._occupancy_restored = True
+        try:
+            response = self._client.get("/api/events", {"limit": "200"})
+            if response.status != 200:
+                log.warning("historial de eventos respondió HTTP %s", response.status)
+                return
+            history = json.loads(response.body).get("events") or []
+        except (OSError, urllib.error.URLError, ValueError, AttributeError) as err:
+            log.warning("no se pudo leer el historial para restaurar zonas ocupadas: %s", err)
+            return
+        self._occupancy.restore(history, datetime.now(timezone.utc))
 
     def _process_camera(self, cam_id: str) -> None:
         snapshot = self._client.get("/api/snapshot", {"cam": cam_id})
@@ -200,6 +219,7 @@ class VisionWorker:
             tracked = self._tracker.update(cam_id, detections, observations)
             self._sample_crops(cam_id, image, tracked)
 
+        tracked = self._occupancy.apply(cam_id, tracked, self._zones.get(cam_id, []))
         boxes = [d.to_dict() for d in tracked]
         posted = self._client.post_json("/api/detections", {"cam": cam_id}, {"boxes": boxes})
         if posted.status >= 400:
@@ -253,7 +273,28 @@ class VisionWorker:
         if self._vlm is not None:
             result = self._vlm.verify_zone_change(change.camera_id, zone, compare)
             if result.status == "ok":
-                if not result.present or result.cat == "none":
+                if result.transition == "left":
+                    if not zone.exit_action:
+                        log.info(
+                            "salida de %s descartada: sin frase de salida (%s)",
+                            zone.name,
+                            result.reason,
+                        )
+                        return
+                    self._post_zone_event(
+                        change,
+                        compare,
+                        ActivityEvent(
+                            result.cat,
+                            change.camera_id,
+                            "vlm_zone_exit",
+                            zone.exit_action,
+                            zone.name,
+                            result.confidence,
+                        ),
+                    )
+                    return
+                if result.transition != "entered" or result.cat == "none":
                     log.info("movimiento en %s descartado por VLM: %s", zone.name, result.reason)
                     return
                 self._post_zone_event(
@@ -299,6 +340,7 @@ class VisionWorker:
         self._post_event(event)
 
     def _post_event(self, event: ActivityEvent) -> None:
+        self._occupancy.record_event(event)
         posted = self._client.post_json("/api/events", {}, event.to_dict())
         if posted.status >= 400:
             log.warning("POST /api/events respondió HTTP %s", posted.status)
@@ -460,6 +502,7 @@ def main() -> None:
         ActivityEngine(cats=cats),
         motion=ZoneMotionTracker() if config["motion_enabled"] else None,
         vlm=build_vlm(config, cats),
+        occupancy=ZoneOccupancy(cats),
     )
     log.info("worker iniciado: %s, modelo %s", config["server_url"], config["model_path"])
     while not stop.is_set():

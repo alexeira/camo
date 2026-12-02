@@ -1628,6 +1628,9 @@
           const actionInput = document.createElement("input");
           actionInput.maxLength = 120;
           actionInput.autocomplete = "off";
+          const exitActionInput = document.createElement("input");
+          exitActionInput.maxLength = 120;
+          exitActionInput.autocomplete = "off";
 
           const presets = document.createElement("div");
           presets.className = "presets";
@@ -1662,7 +1665,13 @@
           save.textContent = "Guardar";
           row.append(cancel, save);
 
-          pop.append(presets, field("Nombre", nameInput), field("Frase", actionInput), row);
+          pop.append(
+            presets,
+            field("Nombre", nameInput),
+            field("Frase de entrada", actionInput),
+            field("Frase de salida", exitActionInput),
+            row,
+          );
           pop.addEventListener("keydown", (ev) => {
             if (ev.key === "Escape") this.cancelDraft();
           });
@@ -1670,7 +1679,12 @@
           pop.addEventListener("submit", async (ev) => {
             ev.preventDefault();
             save.disabled = true;
-            const saved = await this.saveZone(draft, nameInput.value, actionInput.value);
+            const saved = await this.saveZone(
+              draft,
+              nameInput.value,
+              actionInput.value,
+              exitActionInput.value,
+            );
             save.disabled = false;
             if (saved) this.cancelDraft();
           });
@@ -1686,7 +1700,7 @@
           nameInput.focus({ preventScroll: true });
         }
 
-        saveZone(draft, name, action) {
+        saveZone(draft, name, action, exitAction) {
           const cleanName = name.trim();
           if (!cleanName) {
             showToast("Escribe un nombre para la zona.");
@@ -1696,6 +1710,7 @@
           const zone = {
             name: cleanName,
             action: action.trim(),
+            exitAction: exitAction.trim(),
             x1: round(draft.x1),
             y1: round(draft.y1),
             x2: round(draft.x2),

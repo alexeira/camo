@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import logging
 import math
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Callable
 
-from cats import Cats
+from cats import GENERIC, Cats
 from detector import Detection
+
+log = logging.getLogger("camo-vision")
 
 FOOT_FRACTION = 0.78
 OVERLAP_MIN = 0.25
@@ -25,6 +30,7 @@ class Zone:
     y1: float
     x2: float
     y2: float
+    exit_action: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> Zone:
@@ -37,7 +43,23 @@ class Zone:
             y1=float(data["y1"]),
             x2=float(data["x2"]),
             y2=float(data["y2"]),
+            exit_action=str(data.get("exitAction", "")),
         )
+
+    def to_dict(self) -> dict:
+        data = {
+            "id": self.id,
+            "cameraId": self.camera_id,
+            "name": self.name,
+            "action": self.action,
+            "x1": self.x1,
+            "y1": self.y1,
+            "x2": self.x2,
+            "y2": self.y2,
+        }
+        if self.exit_action:
+            data["exitAction"] = self.exit_action
+        return data
 
     def area(self) -> float:
         return (self.x2 - self.x1) * (self.y2 - self.y1)
@@ -94,6 +116,126 @@ def match_zone(box: Detection, zones: list[Zone]) -> Zone | None:
     return best([z for z in zones if _intersection(box, z) / box_area >= OVERLAP_MIN])
 
 
+ENTRY_KINDS = ("zone", "vlm_zone")
+EXIT_KINDS = ("zone_exit", "vlm_zone_exit")
+RESTORE_WINDOW = timedelta(hours=12)
+
+
+def _parse_timestamp(raw: str) -> datetime | None:
+    # The Go server writes nanoseconds; fromisoformat accepts at most microseconds.
+    trimmed = re.sub(r"(\.\d{6})\d+", r"\1", raw.strip()).replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(trimmed)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+@dataclass
+class _Occupant:
+    cat: str
+    since: float
+    outside_since: float | None = None
+    outside_seen_at: float = 0.0
+
+
+class ZoneOccupancy:
+    """El gato que entró a una zona y no salió fija la identidad de lo que se
+    detecta ahí: YOLO pierde al gato chico contra el fondo y el color del cuadro miente."""
+
+    def __init__(self, cats: Cats = Cats(), clock: Callable[[], float] = time.monotonic) -> None:
+        self._cats = cats
+        self._clock = clock
+        self._occupants: dict[tuple[str, str], _Occupant] = {}
+
+    def record_event(self, event: ActivityEvent) -> None:
+        self._record(event.kind, event.camera_id, event.zone, event.cat)
+
+    def restore(self, history: list[dict], now: datetime) -> None:
+        recent: list[tuple[datetime, dict]] = []
+        for item in history:
+            created = _parse_timestamp(str(item.get("createdAt", "")))
+            if created is not None and now - created <= RESTORE_WINDOW:
+                recent.append((created, item))
+        for _, item in sorted(recent, key=lambda pair: pair[0]):
+            self._record(
+                str(item.get("kind", "")),
+                str(item.get("cameraId", "")),
+                str(item.get("zone", "")),
+                str(item.get("cat", "")),
+            )
+
+    def _record(self, kind: str, cam_id: str, zone_name: str, cat: str) -> None:
+        if kind in ENTRY_KINDS:
+            self.occupy(cam_id, zone_name, cat)
+        elif kind in EXIT_KINDS:
+            self.release(cam_id, zone_name, cat)
+
+    def occupy(self, cam_id: str, zone_name: str, cat: str) -> None:
+        if not zone_name or cat not in self._cats.ids:
+            return
+        key = (cam_id, zone_name)
+        current = self._occupants.get(key)
+        if current is not None and current.cat == cat:
+            return
+        self._occupants[key] = _Occupant(cat, self._clock())
+        log.info("zona %s ocupada por %s", zone_name, cat)
+
+    def release(self, cam_id: str, zone_name: str, cat: str) -> None:
+        key = (cam_id, zone_name)
+        current = self._occupants.get(key)
+        if current is None or current.cat != cat:
+            return
+        del self._occupants[key]
+        log.info(
+            "zona %s libre tras %.0f s: %s salió",
+            zone_name,
+            self._clock() - current.since,
+            cat,
+        )
+
+    def apply(
+        self, cam_id: str, detections: list[Detection], zones: list[Zone]
+    ) -> list[Detection]:
+        now = self._clock()
+        labelled: list[Detection] = []
+        for det in detections:
+            zone = match_zone(det, zones)
+            occupant = self._occupants.get((cam_id, zone.name)) if zone is not None else None
+            if occupant is not None:
+                occupant.outside_since = None
+                labelled.append(det if det.label == occupant.cat else self._as(det, occupant.cat))
+                continue
+            occupied = self._occupied_by(det.label)
+            if occupied is None:
+                labelled.append(det)
+                continue
+            occupant = self._occupants[occupied]
+            if self._moved_away(occupant, now):
+                del self._occupants[occupied]
+                log.info("zona %s libre: %s se movió fuera", occupied[1], occupant.cat)
+                labelled.append(det)
+                continue
+            labelled.append(self._as(det, self._other_cat(det.label)))
+        return labelled
+
+    def _occupied_by(self, cat: str) -> tuple[str, str] | None:
+        return next((key for key, item in self._occupants.items() if item.cat == cat), None)
+
+    def _moved_away(self, occupant: _Occupant, now: float) -> bool:
+        if occupant.outside_since is None or now - occupant.outside_seen_at > EXIT_SECONDS:
+            occupant.outside_since = now
+        occupant.outside_seen_at = now
+        return now - occupant.outside_since >= EXIT_SECONDS
+
+    def _other_cat(self, cat: str) -> str:
+        others = [other for other in self._cats.ids if other != cat]
+        return others[0] if len(others) == 1 else GENERIC
+
+    def _as(self, det: Detection, label: str) -> Detection:
+        return replace(det, label=label, color=self._cats.color(label))
+
+
 @dataclass
 class _CatState:
     last_camera: str | None = None
@@ -108,6 +250,7 @@ class _CatState:
     still_anchor: tuple[float, float] | None = None
     still_since: float = 0.0
     cooldowns: dict[str, float] = field(default_factory=dict)
+    exit_cooldowns: dict[str, float] = field(default_factory=dict)
 
     def reset_zone_tracking(self) -> None:
         self.active_zone = None
@@ -181,9 +324,9 @@ class ActivityEngine:
                 st.still_anchor = None
 
         zone = match_zone(det, zones)
-        zone_event = self._track_zone(cat, cam_id, det, zone, st, now)
-        if zone_event is not None:
-            events.append(zone_event)
+        zone_events = self._track_zone(cat, cam_id, det, zone, zones, st, now)
+        if zone_events:
+            events.extend(zone_events)
             if st.pending_cam == cam_id:
                 st.last_camera, st.pending_cam = cam_id, None
 
@@ -215,38 +358,74 @@ class ActivityEngine:
         return ActivityEvent(cat, cam_id, st.pending_cam_kind, text, confidence=det.confidence)
 
     def _track_zone(
-        self, cat: str, cam_id: str, det: Detection, zone: Zone | None, st: _CatState, now: float
-    ) -> ActivityEvent | None:
+        self,
+        cat: str,
+        cam_id: str,
+        det: Detection,
+        zone: Zone | None,
+        zones: list[Zone],
+        st: _CatState,
+        now: float,
+    ) -> list[ActivityEvent]:
         if zone is None:
             st.pending_zone = None
-            self._track_exit(st, now)
-            return None
+            return self._track_exit(cat, cam_id, det, zones, st, now)
         if zone.id == st.active_zone:
             st.outside_since = None
             st.pending_zone = None
-            return None
+            return []
+        events: list[ActivityEvent] = []
         if st.active_zone is not None:
-            self._track_exit(st, now)
+            events.extend(self._track_exit(cat, cam_id, det, zones, st, now))
         if st.pending_zone != zone.id:
             st.pending_zone, st.pending_since = zone.id, now
         if now - st.pending_since < self._dwell:
-            return None
+            return events
 
         st.active_zone, st.outside_since, st.pending_zone = zone.id, None, None
         if st.cooldowns.get(zone.id, -math.inf) > now:
-            return None
+            return events
         st.cooldowns[zone.id] = now + self._cooldown
         text = zone.action or f"Está en {zone.name}."
-        return ActivityEvent(cat, cam_id, "zone", text, zone=zone.name, confidence=det.confidence)
+        events.append(
+            ActivityEvent(cat, cam_id, "zone", text, zone=zone.name, confidence=det.confidence)
+        )
+        return events
 
-    @staticmethod
-    def _track_exit(st: _CatState, now: float) -> None:
+    def _track_exit(
+        self,
+        cat: str,
+        cam_id: str,
+        det: Detection,
+        zones: list[Zone],
+        st: _CatState,
+        now: float,
+    ) -> list[ActivityEvent]:
         if st.active_zone is None:
-            return
+            return []
         if st.outside_since is None:
             st.outside_since = now
-        elif now - st.outside_since >= EXIT_SECONDS:
-            st.active_zone, st.outside_since = None, None
+            return []
+        if now - st.outside_since < EXIT_SECONDS:
+            return []
+        zone_id = st.active_zone
+        st.active_zone, st.outside_since = None, None
+        zone = next((z for z in zones if z.id == zone_id), None)
+        if zone is None or not zone.exit_action:
+            return []
+        if st.exit_cooldowns.get(zone_id, -math.inf) > now:
+            return []
+        st.exit_cooldowns[zone_id] = now + self._cooldown
+        return [
+            ActivityEvent(
+                cat,
+                cam_id,
+                "zone_exit",
+                zone.exit_action,
+                zone=zone.name,
+                confidence=det.confidence,
+            )
+        ]
 
     def _track_rest(
         self, cat: str, cam_id: str, det: Detection, zone: Zone | None, st: _CatState, now: float

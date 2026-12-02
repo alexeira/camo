@@ -25,9 +25,11 @@ REFERENCE_MAX_SIDE = 256
 USER_AGENT = "camo-vision/1.0"
 PROMPT = (
     "La imagen es una comparación de la cámara '{camera}', zona '{zone}': a la izquierda "
-    "ANTES y a la derecha DESPUÉS. Indica si en DESPUÉS hay un gato que no estaba en ANTES. "
+    "ANTES y a la derecha DESPUÉS. Clasifica la transición de la zona: 'entered' si en "
+    "DESPUÉS hay un gato que no estaba en ANTES, 'left' si en ANTES había un gato que ya "
+    "no está en DESPUÉS, 'none' si no cambió. "
     "{household}"
-    'Responde SOLO con JSON estricto: {{"present": true|false, '
+    'Responde SOLO con JSON estricto: {{"transition": "entered"|"left"|"none", '
     '"cat": {choices}, "confidence": 0.0-1.0, "reason": "..."}}'
 )
 
@@ -54,6 +56,7 @@ class VlmResult:
     present: bool
     confidence: float
     reason: str
+    transition: str = "none"
 
 
 def _skipped(reason: str) -> VlmResult:
@@ -110,20 +113,29 @@ def _as_bool(value) -> bool:
     return bool(value)
 
 
+def _transition(parsed: dict) -> str:
+    raw = str(parsed.get("transition", "")).strip().lower()
+    if raw in ("entered", "left", "none"):
+        return raw
+    return "entered" if _as_bool(parsed.get("present", False)) else "none"
+
+
 def _normalize(parsed: dict, cats: Cats) -> VlmResult:
-    present = _as_bool(parsed.get("present", False))
+    transition = _transition(parsed)
     cat = str(parsed.get("cat", "none")).strip().lower()
     if cat not in _valid_cats(cats):
-        cat = GENERIC if present else "none"
-    if cat == "none":
-        present = False
-    elif not present:
+        cat = GENERIC if transition != "none" else "none"
+    if transition == "none":
         cat = "none"
+    elif cat == "none" and transition == "left":
+        cat = GENERIC
     try:
         confidence = min(1.0, max(0.0, float(parsed.get("confidence", 0.0))))
     except (TypeError, ValueError):
         confidence = 0.0
-    return VlmResult("ok", cat, present, confidence, str(parsed.get("reason", "")))
+    return VlmResult(
+        "ok", cat, transition == "entered", confidence, str(parsed.get("reason", "")), transition
+    )
 
 
 def _message_text(body: bytes) -> str:
